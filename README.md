@@ -41,6 +41,12 @@ Upload the zip with the Skills API (`/v1/skills`), then reference the returned `
 
 Turns a description, a repo or an old diagram into a clean architecture diagram that uses the **actual logos** of each service. Claude never draws a logo: every logo is a real icon file from the bundled pack.
 
+**Grid layout with cards** (the default for slides and docs): every component gets a card with a description, a role colour and the steps that happen inside it, plus a numbered walk-through that says what each step stops.
+
+![Agentic control tower runtime](docs/arch-diagram/agentic_control_tower_runtime.png)
+
+**Graph layout** (automatic placement, for large systems or quick sketches):
+
 | Deck (1920×1080, left → right) | LinkedIn (1080×1350, top → bottom) |
 |---|---|
 | ![Control tower example](docs/arch-diagram/control_tower_databricks.png) | ![Agent example](docs/arch-diagram/capstone_agentic_gcp.png) |
@@ -52,12 +58,20 @@ Turns a description, a repo or an old diagram into a clean architecture diagram 
 | `.svg` | Sharp at any size; web pages and READMEs |
 | `.drawio` | Editing in [draw.io / diagrams.net](https://app.diagrams.net), icons embedded |
 
-Options: canvas presets `deck` 1920×1080, `linkedin` 1080×1350, `readme` 1600×900, `auto` (fits the content); `light` and `dark` themes; numbered flow steps with a legend; cloud, workspace and medallion (bronze/silver/gold) boundaries; a highlighted "hero" component.
+Options:
+- **Layout:** `grid` (you place cards on rows and columns) or `graph` (Graphviz places them).
+- **Canvas:** `deck` 1920×1080, `linkedin` 1080×1350, `readme` 1600×900, or `auto` (fits the content).
+- **Theme:** `light` or `dark`.
+- **Cards:** title, description, a role colour from your key, and step numbers on the card.
+- **Steps:** a numbered walk-through with a red "Stops: …" line or a bold outcome per step.
+- **Boundaries:** cloud, workspace and medallion (bronze/silver/gold), with per-group colour overrides.
+- **Header:** byline at top right, run facts under the title, and a highlighted "hero" component.
 
 ### Ask Claude like this
 - *"Draw the architecture: SAP and WMS land in ADLS, Auto Loader into bronze, Lakeflow to silver and gold, gold syncs to Lakebase for a Databricks App, Power BI on a SQL warehouse."*
 - *"Make a LinkedIn diagram of my agent: user → Cloud Run ADK root agent → Gemini, plus tools for BigQuery text-to-SQL, Vector Search RAG, MCP and A2A. Number the steps."*
 - *"Here's my repo / my old diagram, redraw it with real logos, dark theme."*
+- *"Slide for my control tower: show the 12 ADK callbacks as numbered steps, what each one stops, and colour-code code vs model vs Google Cloud."*
 
 Claude maps each component to an icon, lays out the diagram, checks the image itself (overlaps, stray arrows, labels too small to read), then sends all three files. If an icon is missing, it shows a stand-in and gives you a table of what's missing.
 
@@ -100,6 +114,7 @@ cd skills/arch-diagram
 python3 scripts/find_icon.py "event hubs" "unity catalog"          # look up icon keys
 python3 scripts/render.py examples/control_tower_databricks.yaml --out-dir out
 python3 scripts/render.py examples/capstone_agentic_gcp.yaml --out-dir out --theme dark
+python3 scripts/render.py examples/agentic_control_tower_runtime.yaml --out-dir out   # grid + cards
 ```
 The spec format is documented in [references/spec.md](skills/arch-diagram/references/spec.md).
 

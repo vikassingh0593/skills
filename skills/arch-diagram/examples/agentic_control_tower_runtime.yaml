@@ -1,0 +1,59 @@
+title: How one question becomes a checked answer
+subtitle: 'One real traced run of "Why is ORD-78450 late?": 20.2 s, 1 model call. Steps 4–7 repeat for each round of checks: 3 rounds, 5 tools.'
+byline: Vikas Singh · Agentic Control Tower
+preset: deck
+theme: light
+layout: grid
+grid: {col_gap: 52, row_gap: 30, padding: 16}
+
+roles:
+  code: {label: code that checks or decides, color: '#E8710A'}
+  model: {label: the model and LLM agents, color: '#0E8C7F'}
+  cloud: {label: Google Cloud services, color: '#1A73E8'}
+  risk: {label: the wrong decision it stops, color: '#C5221F'}
+
+groups:
+  - {id: agents, label: Agent services · Python on Google ADK, style: panel, icon: tool.python}
+  - {id: runner, label: ADK Runner · Orchestrator service, parent: agents, style: boundary,
+     fill: '#FFFFFF', stroke: '#E8710A', dashed: true, header_color: '#B45309'}
+  - {id: gcp, label: Google Cloud, style: gcp, icon: gcp.gcp}
+  - {id: vertex, label: Vertex AI, parent: gcp, style: boundary, fill: '#FFFFFF', stroke: '#A8C7FA', header_color: '#1A56C4'}
+  - {id: bq, label: BigQuery, parent: gcp, style: boundary, fill: '#FFFFFF', stroke: '#A8C7FA', header_color: '#1A56C4'}
+
+nodes:
+  - {id: analyst, label: Analyst, desc: asks why, icon: generic.user, at: [0, 0], w: 190}
+  - {id: web, label: Web app · API, desc: FastAPI · signed token · Inspect view, icon: tool.fastapi, role: code, group: agents, at: [1, 0]}
+  - {id: spec, label: Fulfilment Specialist, desc: 'A2A :8001 · verdict in code', icon: ai.a2a, role: code, group: agents, at: [1, 2]}
+  - {id: routing, label: Routing plugin, desc: runs the checks an order needs, icon: generic.router, role: code, group: runner, at: [2, 0], steps: [4]}
+  - {id: harness, label: Harness plugin, desc: 'context, budgets, trace, citations', icon: generic.shield, role: code, group: runner, at: [3, 0], steps: [3, 5, 7, 8, 10, 12]}
+  - {id: analytics, label: Analytics sub-agent, desc: 'text-to-SQL via AgentTool, checked', icon: generic.sql, role: model, group: runner, at: [2, 1]}
+  - {id: orch, label: Orchestrator agent, desc: 'callbacks: order scope, answer guard', icon: ai.adk, role: model, group: runner, at: [3, 1], steps: [5, 11]}
+  - {id: tools, label: 9 tools, desc: 'each returns status, evidence ID and data age', icon: generic.tool, group: runner, at: [2, 2], span: [2, 1]}
+  - {id: embed, label: Embeddings + Ranking API, desc: 'question vectors; rerank runbook sections', icon: gcp.vertex_ai, role: cloud, group: vertex, at: [4, 0]}
+  - {id: gemini, label: Gemini 3.1 Flash-Lite, desc: 'writes the answer: 1–2 calls per answer', icon: gcp.gemini, role: model, group: vertex, at: [4, 1]}
+  - {id: bigquery, label: BigQuery, desc: tables · 5 safe views · doc_chunks (VECTOR_SEARCH), icon: gcp.bigquery, role: cloud, group: bq, at: [4, 2]}
+
+edges:
+  - {from: analyst, to: web, step: 1}
+  - {from: web, to: analyst, step: 12}
+  - {from: web, to: runner, step: 2}
+  - {from: orch, to: analytics}
+  - {from: orch, to: gemini, step: 9}
+  - {from: orch, to: tools}
+  - {from: tools, to: bigquery, step: 6}
+  - {from: tools, to: spec, label: A2A}
+
+steps_title: The 12 steps, in order
+steps:
+  - {title: Analyst asks, text: web app checks the signed token, stops: another analyst's data}
+  - {title: RequestContext, text: 'correlation ID, 105 s deadline', stops: 'endless, anonymous runs'}
+  - {title: before_run, text: Harness opens trace and budgets, stops: 'runaway cost, no audit trail'}
+  - {title: before_model, text: Routing picks this order's checks, stops: skipped checks}
+  - {title: before_tool, text: 'allowlist, repeats, order scope', stops: guessed orders}
+  - {title: Tools, text: 'BigQuery, A2A specialist, runbook search', note: Returns evidence ID + data age}
+  - {title: after_tool, text: Harness saves evidence + data age, stops: stale facts}
+  - {title: before_model, text: 'model budget checked: call 1 of 8', stops: runaway cost}
+  - {title: Gemini, text: 'the only model call, from 5 results', note: 'Draft said FULFILABLE: yes'}
+  - {title: after_model, text: citation check on every evidence ID, stops: invented evidence}
+  - {title: after_model, text: answer guard corrects FULFILABLE, stops: claims the evidence doesn't prove}
+  - {title: after_run, text: masked trace; answer to the analyst, note: Inspect view replays every step}
