@@ -1,0 +1,54 @@
+title: 'Ingestion: how documents become evidence'
+subtitle: 'Runs once, before any question. Code checks each of the 8 steps; parse and embed are cached, so a rerun costs nothing.'
+byline: Vikas Singh · Agentic Control Tower
+preset: deck
+theme: light
+layout: grid
+grid: {col_gap: 56, row_gap: 34, padding: 16}
+
+roles:
+  code: {label: code that checks or decides, color: '#E8710A'}
+  model: {label: the model and LLM agents, color: '#0E8C7F'}
+  cloud: {label: Google Cloud services, color: '#1A73E8'}
+  risk: {label: the wrong decision it stops, color: '#C5221F'}
+
+groups:
+  - {id: repo, label: Your repo · Python, style: panel, icon: tool.python}
+  - {id: data, label: data/, parent: repo, style: boundary, fill: '#FFFFFF', stroke: '#D6DAE1'}
+  - {id: scripts, label: scripts/, parent: repo, style: boundary, fill: '#FFFFFF', stroke: '#D6DAE1'}
+  - {id: gcp, label: Google Cloud, style: gcp, icon: gcp.gcp}
+  - {id: bqds, label: BigQuery dataset, parent: gcp, style: boundary, fill: '#FFFFFF', stroke: '#A8C7FA', header_color: '#1A56C4', icon: gcp.bigquery}
+
+nodes:
+  - {id: orders, label: Order tables, desc: '5 tables · CSV · synthetic', icon: generic.table, group: data, at: [0, 0], w: 250}
+  - {id: runbooks, label: Runbooks + postmortems, desc: 13 PDFs, icon: generic.files, group: data, at: [0, 1], w: 250}
+  - {id: register, label: Document register, desc: 'versions, tags', icon: generic.checklist, group: data, at: [0, 2], w: 250}
+  - {id: ingest, label: ingest_docs.py, desc: 'runs steps 1–8; chunks locally (5); parse + embed cached', icon: tool.python, role: code, group: scripts, at: [1, 0], w: 270, steps: [5]}
+  - {id: load, label: load_data.py, desc: 'CSV → tables + views; PDFs → bucket; counts verified', icon: tool.python, role: code, group: scripts, at: [1, 2], w: 270}
+  - {id: gcs, label: Cloud Storage, desc: '13 PDFs · MD5 + generation', icon: gcp.gcs, role: cloud, group: gcp, at: [2, 0], w: 250}
+  - {id: docai, label: Document AI, desc: 'Layout Parser, pinned · sections + OCR', icon: gcp.document_ai, role: cloud, group: gcp, at: [3, 0], w: 250}
+  - {id: embed, label: Vertex AI embeddings, desc: 768-d vector per chunk, icon: gcp.vertex_ai, role: model, group: gcp, at: [4, 0], w: 250}
+  - {id: tables, label: 6 tables, desc: 'orders, inventory, events, change_log, document_register', icon: gcp.bigquery, role: cloud, group: bqds, at: [2, 2], w: 250}
+  - {id: views, label: 5 safe views, desc: 'latest snapshot, no customer columns', icon: generic.filter, role: cloud, group: bqds, at: [3, 2], w: 250}
+  - {id: chunks, label: doc_chunks, desc: '54 chunks + provenance + vector; VECTOR_SEARCH', icon: generic.sql, role: cloud, group: bqds, at: [4, 2], w: 250}
+
+edges:
+  - {from: data, to: scripts}
+  - {from: ingest, to: tables, step: 1}
+  - {from: ingest, to: gcs, step: 3}
+  - {from: ingest, to: docai, step: '2 · 4'}
+  - {from: ingest, to: embed, step: 6}
+  - {from: ingest, to: chunks, step: '7 · 8'}
+  - {from: gcs, to: docai}
+  - {from: load, to: tables}
+
+steps_title: The 8 ingest steps · ingest_docs.py
+steps:
+  - {title: Register, text: reads the register; one current version per document}
+  - {title: Processor, text: finds or creates the Layout Parser; enabled and pinned}
+  - {title: Bucket, text: every registered PDF present; MD5 and generation recorded}
+  - {title: Parse, text: 'sections, plus OCR for the scan; cached; quality gate first'}
+  - {title: Chunk, text: 'local: split at every heading, parent headings kept'}
+  - {title: Embed, text: 'a 768-number vector per chunk, cached by text'}
+  - {title: Save, text: 'doc_chunks replaced in one load job, fixed schema'}
+  - {title: Verify, text: counts and probe searches, stops: superseded runbooks in answers}

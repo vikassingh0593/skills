@@ -115,7 +115,8 @@ legend:                        # optional line-style key
 ## Grid layout (`layout: grid`)
 - Columns and rows size to their widest card and tallest card. Cards stretch to fill their cell, so a column reads as one block.
 - Groups wrap their members automatically. Spacing for group borders and headers is added between columns and rows. A group's members must form a rectangle of cells, with no non-member inside; the renderer warns if one is.
-- Arrows are right-angle connectors between card edges. Two arrows between the same pair (a request and its reply) are drawn side by side.
+- Each arrow takes the shortest right-angle route with the fewest bends around cards, step pills and group headers, and prefers the middle of open space over hugging card edges. Two arrows between the same pair (a request and its reply) are drawn side by side.
+- A step badge can hold text such as `'2 · 4'` (quote it) for one arrow that serves several steps.
 - Arrows can start or end on a group (`to: runner`) to mean "into this service".
 - Order columns the way the request travels. Put cloud services in the last column(s) and the user in the first.
 

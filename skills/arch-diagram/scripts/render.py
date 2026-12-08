@@ -766,9 +766,121 @@ class Renderer:
                 cands.append([(ax1 if bcx > acx else ax0, acy), (bcx, acy), (bcx, ey)])
         return cands
 
+    def _channel_route(self, A, B, skip):
+        """Fewest-bend orthogonal route from box A to box B around node boxes (Dijkstra on a sparse grid)."""
+        import heapq
+        PAD = 12
+        obst = []
+        for n in self.nodes.values():
+            if n['id'] in skip:
+                continue
+            b = n['_vbox'] if n['style'] != 'card' else n['_box']
+            obst.append((b[0] - PAD, b[1] - PAD, b[2] + PAD, b[3] + PAD))
+        for n in self.nodes.values():  # step pills on card edges
+            if n.get('steps'):
+                pw = self._node_pill_w(n)
+                obst.append((n['_box'][2] - 10 - pw - 6, n['_box'][1] - 17, n['_box'][2] - 4, n['_box'][1] + 1))
+        for g in self.groups.values():  # group header text
+            b = g['_box']
+            if b[2] > b[0]:
+                obst.append((b[0] + 4, b[1] + 2, b[0] + self.header_w(g) + 6, b[1] + 28))
+        hard = [A, B]  # endpoints: their interior is off limits too
+
+        def blocked(p, q):
+            x0, x1 = sorted((p[0], q[0]))
+            y0, y1 = sorted((p[1], q[1]))
+            for o in obst:
+                if x0 < o[2] and x1 > o[0] and y0 < o[3] and y1 > o[1]:
+                    return True
+            for o in hard:
+                if x0 < o[2] - 0.5 and x1 > o[0] + 0.5 and y0 < o[3] - 0.5 and y1 > o[1] + 0.5:
+                    return True
+            return False
+        acx, acy, bcx, bcy = (A[0] + A[2]) / 2, (A[1] + A[3]) / 2, (B[0] + B[2]) / 2, (B[1] + B[3]) / 2
+        xs, ys = {acx, bcx, A[0], A[2], B[0], B[2], -30.0, self.W0 + 30}, {acy, bcy, A[1], A[3], B[1], B[3], -30.0, self.H0 + 30}
+        for o in obst:
+            xs.update((o[0], o[2]))
+            ys.update((o[1], o[3]))
+        # straight-line ports where the boxes overlap
+        lo, hi = max(A[1], B[1]), min(A[3], B[3])
+        if hi - lo > 8:
+            ys.add((lo + hi) / 2)
+        lo, hi = max(A[0], B[0]), min(A[2], B[2])
+        if hi - lo > 8:
+            xs.add((lo + hi) / 2)
+        xs, ys = sorted(xs), sorted(ys)
+        mids_x = [(a + b) / 2 for a, b in zip(xs, xs[1:])]
+        mids_y = [(a + b) / 2 for a, b in zip(ys, ys[1:])]
+        hug_x, hug_y = set(xs) - {acx, bcx}, set(ys) - {acy, bcy}  # lines along obstacle edges: allowed, but cost more
+        xs, ys = sorted(set(xs) | set(mids_x)), sorted(set(ys) | set(mids_y))
+
+        def ports(box, outward):
+            x0, y0, x1, y1 = box
+            out = []
+            for y in ys:
+                if y0 + 4 <= y <= y1 - 4:
+                    out += [((x0, y), (-1, 0)), ((x1, y), (1, 0))]
+            for x in xs:
+                if x0 + 4 <= x <= x1 - 4:
+                    out += [((x, y0), (0, -1)), ((x, y1), (0, 1))]
+            return out
+        starts = ports(A, True)
+        ends = {p: d for p, d in ports(B, False)}
+        BEND = 70.0
+
+        def centre_bias(p, box):  # prefer ports near the middle of a side
+            cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            return 0.15 * (abs(p[0] - cx) + abs(p[1] - cy))
+        heap, best = [], {}
+        for p, d in starts:
+            c = centre_bias(p, A)
+            heapq.heappush(heap, (c, p, d, (p,)))
+        xi = {x: i for i, x in enumerate(xs)}
+        yi = {y: i for i, y in enumerate(ys)}
+        while heap:
+            cost, p, d, path = heapq.heappop(heap)
+            if best.get((p, d), 1e18) <= cost:
+                continue
+            best[(p, d)] = cost
+            if p in ends and len(path) > 1 and (d[0] == -ends[p][0] and d[1] == -ends[p][1]):
+                return dedupe(list(path))
+            for nd in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if nd == (-d[0], -d[1]):
+                    continue
+                if len(path) == 1 and nd != d:
+                    continue  # leave the start box perpendicular
+                if nd[0]:
+                    k = xi.get(p[0])
+                    if k is None or not (0 <= k + nd[0] < len(xs)):
+                        continue
+                    q = (xs[k + nd[0]], p[1])
+                else:
+                    k = yi.get(p[1])
+                    if k is None or not (0 <= k + nd[1] < len(ys)):
+                        continue
+                    q = (p[0], ys[k + nd[1]])
+                if blocked(p, q):
+                    continue
+                L = math.dist(p, q)
+                hug = (nd[0] and p[1] in hug_y) or (nd[1] and p[0] in hug_x)
+                nc = cost + L * (1.6 if hug else 1.0) + (BEND if nd != d else 0)
+                if q in ends:
+                    nc += centre_bias(q, B)
+                if best.get((q, nd), 1e18) <= nc:
+                    continue
+                heapq.heappush(heap, (nc, q, nd, path + (q,)))
+        return None
+
     def _route_custom(self, e, offset=0.0):
         A, B = self._box_of(e['from']), self._box_of(e['to'])
         skip = set(self._members(e['from'])) | set(self._members(e['to']))
+        if self.layout_mode == 'grid':
+            r = self._channel_route(A, B, skip)
+            if r and offset and len(r) == 2:
+                (x0, y0), (x1, y1) = r
+                r = [(x0, y0 + offset), (x1, y1 + offset)] if abs(y0 - y1) < 1 else [(x0 + offset, y0), (x1 + offset, y1)]
+            if r:
+                return r
         first = None
         for c in self._connect_candidates(A, B):
             if offset and len(c) == 2:
@@ -826,9 +938,12 @@ class Renderer:
     def _pill(self, e):
         txt = e.get('label') or ''
         step = e.get('step')
-        w = (text_w(txt, 11) + 12 if txt else 0) + (20 if step else 0) + (4 if step and txt else 0)
+        sw = 0
+        if step:
+            sw = 20 if len(str(step)) <= 2 else text_w(str(step), 11, 'semibold') + 12
+        w = (text_w(txt, 11) + 12 if txt else 0) + sw + (4 if step and txt else 0)
         if step and not txt:
-            w = 20
+            w = sw
         return w, 20
 
     def place_labels(self):
@@ -847,6 +962,20 @@ class Renderer:
                          (b[0] - 1, b[1], b[0] + 1, b[3]), (b[2] - 1, b[1], b[2] + 1, b[3])):
                 obstacles.append(('border', side))
         placed = []
+        segs_by_edge = {e['i']: list(zip(e['_pts'], e['_pts'][1:])) for e in self.edges if e.get('_pts')}
+
+        def shared(a, b, me):
+            for i, segs in segs_by_edge.items():
+                if i == me:
+                    continue
+                for p, q in segs:
+                    if abs(a[1] - b[1]) < 1 and abs(p[1] - q[1]) < 1 and abs(a[1] - p[1]) < 1:
+                        if min(max(a[0], b[0]), max(p[0], q[0])) - max(min(a[0], b[0]), min(p[0], q[0])) > 4:
+                            return True
+                    if abs(a[0] - b[0]) < 1 and abs(p[0] - q[0]) < 1 and abs(a[0] - p[0]) < 1:
+                        if min(max(a[1], b[1]), max(p[1], q[1])) - max(min(a[1], b[1]), min(p[1], q[1])) > 4:
+                            return True
+            return False
         for e in self.edges:
             e['_label_box'] = None
             if not e.get('_pts') or not (e.get('label') or e.get('step')):
@@ -868,7 +997,7 @@ class Renderer:
                 for t in (0.5, 0.38, 0.62, 0.28, 0.72):
                     cx, cy = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
                     box = (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
-                    score = rank * 2 + abs(t - 0.5) * 4 + (0 if L_ >= need else 40)
+                    score = rank * 2 + abs(t - 0.5) * 4 + (0 if L_ >= need else 40) + (30 if shared(a, b, e['i']) else 0)
                     for kind, ob in obstacles:
                         if rect_overlap(box, ob, 2):
                             score += {'node': 200, 'header': 60, 'border': 25}[kind]
@@ -1009,6 +1138,12 @@ class Renderer:
         return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" xml:space="preserve">' + ''.join(parts) + '</text>'
 
     def _badge(self, cx, cy, num, r=9, size=11):
+        t = str(num)
+        if len(t) > 2:  # pill for "2 · 4" style badges; cx is the left anchor + r
+            w = text_w(t, size, 'semibold') + 12
+            return (f'<rect x="{cx - r:.1f}" y="{cy - r:.1f}" width="{w:.1f}" height="{2 * r}" rx="{r}" fill="{self.step_bg}"/>'
+                    f'<text x="{cx - r + w / 2:.1f}" y="{cy + size * 0.36:.1f}" font-size="{size}" font-weight="600" fill="{self.step_fg}" '
+                    f'text-anchor="middle">{esc(t)}</text>')
         return (f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r}" fill="{self.step_bg}"/>'
                 f'<text x="{cx:.1f}" y="{cy + size * 0.36:.1f}" font-size="{size}" font-weight="600" fill="{self.step_fg}" '
                 f'text-anchor="middle">{esc(num)}</text>')
@@ -1078,7 +1213,8 @@ class Renderer:
             tx = x0 + 6
             if e.get('step'):
                 out.append(self._badge(x0 + 10, cy, e['step']))
-                tx = x0 + 24
+                st = str(e['step'])
+                tx = x0 + (24 if len(st) <= 2 else text_w(st, 11, 'semibold') + 16)
             if e.get('label'):
                 out.append(f'<text x="{tx:.1f}" y="{cy + 3.8:.1f}" font-size="11" fill="{T["sub"]}">{esc(e["label"])}</text>')
         for g in groups:  # headers over edges, on a patch of the group's own fill

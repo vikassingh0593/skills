@@ -45,6 +45,8 @@ Turns a description, a repo or an old diagram into a clean architecture diagram 
 
 ![Agentic control tower runtime](docs/arch-diagram/agentic_control_tower_runtime.png)
 
+![Agentic control tower ingestion](docs/arch-diagram/agentic_control_tower_ingestion.png)
+
 **Graph layout** (automatic placement, for large systems or quick sketches):
 
 | Deck (1920×1080, left → right) | LinkedIn (1080×1350, top → bottom) |
@@ -114,7 +116,8 @@ cd skills/arch-diagram
 python3 scripts/find_icon.py "event hubs" "unity catalog"          # look up icon keys
 python3 scripts/render.py examples/control_tower_databricks.yaml --out-dir out
 python3 scripts/render.py examples/capstone_agentic_gcp.yaml --out-dir out --theme dark
-python3 scripts/render.py examples/agentic_control_tower_runtime.yaml --out-dir out   # grid + cards
+python3 scripts/render.py examples/agentic_control_tower_runtime.yaml --out-dir out     # grid + cards
+python3 scripts/render.py examples/agentic_control_tower_ingestion.yaml --out-dir out   # grid, fan-out routing
 ```
 The spec format is documented in [references/spec.md](skills/arch-diagram/references/spec.md).
 
