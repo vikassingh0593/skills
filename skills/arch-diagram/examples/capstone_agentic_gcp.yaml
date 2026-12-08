@@ -1,0 +1,38 @@
+title: Agentic harness on Google Cloud
+subtitle: A user prompt's path through the system
+preset: linkedin
+theme: light
+direction: TB
+groups:
+  - {id: gcp, label: Google Cloud project, style: gcp, icon: gcp.gcp}
+  - {id: run, label: Cloud Run · ADK app, style: boundary, icon: gcp.cloud_run, parent: gcp}
+  - {id: tools, label: Tools, style: zone, parent: run}
+  - {id: data, label: Data & knowledge, style: zone, parent: gcp}
+nodes:
+  - {id: user, label: User, sublabel: chat UI, icon: generic.user}
+  - {id: root, label: Root agent, sublabel: plan · route · verify, icon: ai.adk, group: run, emphasis: true}
+  - {id: llm, label: Gemini, sublabel: reasoning model, icon: gcp.gemini, group: gcp}
+  - {id: mem, label: Session memory, icon: gcp.firestore, group: gcp}
+  - {id: sql, label: Text-to-SQL tool, icon: generic.code, group: tools}
+  - {id: rag, label: RAG tool, icon: generic.search, group: tools}
+  - {id: mcp, label: MCP client, icon: ai.mcp, group: tools}
+  - {id: a2a, label: A2A remote agent, icon: ai.a2a, group: tools}
+  - {id: bq, label: BigQuery, sublabel: supply chain marts, icon: gcp.bigquery, group: data}
+  - {id: vs, label: Vector Search, sublabel: doc embeddings, icon: gcp.vector_search, group: data}
+  - {id: ext, label: External MCP servers, icon: generic.server}
+edges:
+  - {from: user, to: root, label: prompt, step: 1}
+  - {from: root, to: llm, label: plan, step: 2, both: true}
+  - {from: root, to: mem, style: dashed}
+  - {from: root, to: sql, step: 3}
+  - {from: root, to: rag}
+  - {from: root, to: mcp}
+  - {from: root, to: a2a}
+  - {from: sql, to: bq, label: SQL, step: 4}
+  - {from: rag, to: vs, label: top-k}
+  - {from: mcp, to: ext, style: dashed}
+steps:
+  - The user's prompt reaches the root agent on Cloud Run
+  - Gemini drafts a plan and picks tools
+  - The root agent calls tools in parallel
+  - Results are grounded in BigQuery and Vector Search, then verified before the answer returns
