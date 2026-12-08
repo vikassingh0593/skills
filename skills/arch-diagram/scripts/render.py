@@ -91,6 +91,39 @@ GROUP_STYLES = {
     'snowflake': (('#F1FAFD', '#29B5E8', None, '#11759A'), ('#0B2029', '#29B5E8', None, '#7FD3F2')),
     'onprem': (('#F8FAFC', '#64748B', '2 3', '#334155'), ('#0F172A', '#64748B', '2 3', '#CBD5E1')),
 }
+GROUP_STYLES['panel'] = (('#F3F4F6', '#D6DAE1', None, '#4B5563'), ('#111827', '#374151', None, '#CBD5E1'))
+CARD_W, CARD_PAD, CARD_TILE = 300, 14, 44
+CARD_TITLE, CARD_TLH, CARD_DESC, CARD_DLH = 15.5, 20, 13, 17.5
+STEP_BG = {'light': '#111827', 'dark': '#E2E8F0'}
+STEP_FG = {'light': '#FFFFFF', 'dark': '#0B1220'}
+STEP_SIZE, STEP_LH = 14.5, 20
+
+
+def mix(c, other, t):
+    """Blend colour c towards other by t (0..1)."""
+    def rgb(h):
+        h = h.lstrip('#')
+        return [int(h[k:k + 2], 16) for k in (0, 2, 4)]
+    a, b = rgb(c), rgb(other)
+    return '#' + ''.join(f'{round(x * (1 - t) + y * t):02X}' for x, y in zip(a, b))
+
+
+def wrap_tokens(tokens, size, maxw):
+    """tokens: [(word, weight, colour)] -> lines of tokens, greedy."""
+    lines, cur, curw = [], [], 0.0
+    for tok in tokens:
+        w = text_w(tok[0], size, tok[1])
+        sp = text_w(' ', size, tok[1])
+        if cur and curw + w > maxw:
+            lines.append(cur)
+            cur, curw = [], 0.0
+        cur.append(tok)
+        curw += w + sp
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 PRESETS = {'deck': (1920, 1080, 'LR'), 'linkedin': (1080, 1350, 'TB'), 'readme': (1600, 900, 'LR'), 'auto': (None, None, 'LR')}
 
 ICON_GAP = 6
@@ -171,13 +204,35 @@ class Renderer:
         self.ranksep = float(sp.get('ranksep', 70))
         self.warnings, self.missing, self.unknown = [], {}, {}
         self.transparent = spec.get('background') == 'transparent'
+        self.layout_mode = spec.get('layout', 'graph')
+        self.caps = spec.get('group_headers', 'caps' if self.layout_mode == 'grid' else 'normal') == 'caps'
+        self.roles = {k: dict(v) for k, v in (spec.get('roles') or {}).items()}
+        self.step_bg = spec.get('step_color') or STEP_BG[self.theme_name]
+        self.step_fg = '#FFFFFF' if spec.get('step_color') else STEP_FG[self.theme_name]
 
     # ---------- spec normalisation ----------
+    KEYS = {
+        'node': {'id', 'label', 'desc', 'sublabel', 'icon', 'group', 'emphasis', 'style', 'role', 'at', 'span', 'w', 'stretch', 'steps'},
+        'edge': {'from', 'to', 'label', 'step', 'style', 'both', 'color', 'constraint', 'minlen', 'weight', 'tailport', 'headport'},
+        'group': {'id', 'label', 'style', 'icon', 'parent', 'padding', 'fill', 'fill_dark', 'stroke', 'dashed', 'header_color'},
+        'step': {'n', 'title', 'text', 'stops', 'note'},
+    }
+
+    def _check_keys(self, kind, obj, name):
+        extra = [k for k in obj if k not in self.KEYS[kind] and not str(k).startswith('_')]
+        if extra:
+            self.warnings.append(f"{kind} {name}: unknown key(s) {extra}. If text was cut short, quote values that contain "
+                                 "commas or colons inside {...}")
+
     def load(self):
         s = self.spec
+        for i, st in enumerate(s.get('steps') or []):
+            if isinstance(st, dict):
+                self._check_keys('step', st, st.get('n', i + 1))
         self.groups = {}
         for g in s.get('groups', []) or []:
             g = dict(g)
+            self._check_keys('group', g, g.get('id'))
             g.setdefault('style', 'boundary')
             if g['style'] not in GROUP_STYLES:
                 self.warnings.append(f"group {g['id']}: unknown style {g['style']}, using boundary")
@@ -186,10 +241,17 @@ class Renderer:
         self.nodes = {}
         for n in s.get('nodes', []) or []:
             n = dict(n)
+            self._check_keys('node', n, n.get('id'))
             if n['id'] in self.groups:
                 sys.exit(f"id clash: {n['id']} is both a node and a group")
             if n.get('group') and n['group'] not in self.groups:
                 sys.exit(f"node {n['id']}: unknown group {n['group']}")
+            n.setdefault('style', 'card' if self.layout_mode == 'grid' else 'icon')
+            if n['style'] not in ('card', 'icon'):
+                self.warnings.append(f"node {n['id']}: unknown style {n['style']}, using icon")
+                n['style'] = 'icon'
+            if n.get('role') and n['role'] not in self.roles:
+                self.warnings.append(f"node {n['id']}: role '{n['role']}' not defined under roles:")
             self.nodes[n['id']] = n
         for g in self.groups.values():
             if g.get('parent') and g['parent'] not in self.groups:
@@ -197,6 +259,7 @@ class Renderer:
         self.edges = []
         for i, e in enumerate(s.get('edges', []) or []):
             e = dict(e)
+            self._check_keys('edge', e, f"{e.get('from')}->{e.get('to')}")
             for end in ('from', 'to'):
                 if e[end] not in self.nodes and e[end] not in self.groups:
                     sys.exit(f"edge {i}: unknown {end} '{e[end]}'")
@@ -224,6 +287,12 @@ class Renderer:
         S = self.S
         for n in self.nodes.values():
             has_icon = n['_icon']['status'] != 'none'
+            if n['style'] == 'card':
+                w = float(n.get('w', self.spec.get('card_width', CARD_W)))
+                n['_w'], n['_h'] = w, self.card_size(n, w)
+                n['_pad_top'] = 0
+                n['_lines'], n['_sub'], n['_tw'], n['_th'] = n['_title'], n['_desc'], w, n['_h']
+                continue
             n['_lines'] = wrap(n.get('label', n['id']), LABEL_SIZE, 'semibold', self.label_max)
             n['_sub'] = wrap(n['sublabel'], SUB_SIZE, 'regular', self.label_max) if n.get('sublabel') else []
             tw = max([text_w(l, LABEL_SIZE, 'semibold') for l in n['_lines']] + [text_w(l, SUB_SIZE) for l in n['_sub']] + [0])
@@ -239,6 +308,177 @@ class Renderer:
             below = ICON_GAP + tile + text_h + (6 if n.get('emphasis') else 0)
             n['_pad_top'] = below if self.dir == 'LR' else tile
             n['_h'] = n['_pad_top'] + S + below
+
+    def card_size(self, n, width):
+        has_icon = n['_icon']['status'] != 'none'
+        tx = CARD_PAD + (CARD_TILE + 12 if has_icon else 0)
+        tw = width - tx - CARD_PAD
+        n['_title'] = wrap(n.get('label', n['id']), CARD_TITLE, 'semibold', tw)
+        desc = n.get('desc', n.get('sublabel'))
+        n['_desc'] = wrap(desc, CARD_DESC, 'regular', tw) if desc else []
+        th = len(n['_title']) * CARD_TLH + len(n['_desc']) * CARD_DLH
+        return max(CARD_TILE + 2 * CARD_PAD, th + 2 * CARD_PAD - 2)
+
+    def header_text(self, g):
+        t = g.get('label', '')
+        return t.upper() if self.caps else t
+
+    def header_w(self, g):
+        t = self.header_text(g)
+        w = text_w(t, HEADER_SIZE, 'semibold') + (1.2 * len(t) if self.caps else 0)
+        return w + (24 if g['_icon']['status'] != 'none' else 0) + 12
+
+    def gstyle(self, g):
+        dark = self.theme_name == 'dark'
+        fill, stroke, dash, hcol = GROUP_STYLES[g['style']][1 if dark else 0]
+        fill = g.get('fill_dark', fill) if dark else g.get('fill', fill)  # light-mode fills don't carry into dark
+        stroke = g.get('stroke', stroke)
+        if 'dashed' in g:
+            dash = '6 4' if g['dashed'] else None
+        if g.get('header_color'):
+            hcol = mix(g['header_color'], '#FFFFFF', 0.45) if dark else g['header_color']
+        return fill, stroke, dash, hcol
+
+    def _finish_node(self, n, box):
+        """Derive icon / target / visual boxes from a node's laid-out box."""
+        x0, y0, x1, y1 = box
+        n['_box'] = box
+        n['_cx'], n['_top'] = (x0 + x1) / 2, y0
+        if n['style'] == 'card' or n['_icon']['status'] == 'none':
+            n['_ibox'] = n['_vbox'] = n['_tbox'] = box
+            return
+        it = y0 + n['_pad_top']
+        n['_ibox'] = ib = (n['_cx'] - self.S / 2, it, n['_cx'] + self.S / 2, it + self.S)
+        tile = 10 if (self.T['tile'] or n.get('emphasis')) else 0
+        hw = max(self.S / 2 + tile, n['_tw'] / 2 + 2)
+        n['_vbox'] = (n['_cx'] - hw, ib[1] - tile, n['_cx'] + hw, ib[3] + tile + ICON_GAP + n['_th'] + 2)
+        if n.get('emphasis'):
+            cw = max(self.S + 2 * tile, n['_tw'] + 16)
+            n['_card'] = (n['_cx'] - cw / 2, ib[1] - tile, n['_cx'] + cw / 2, ib[3] + tile + ICON_GAP + n['_th'] + 6)
+            n['_vbox'] = n['_tbox'] = n['_card']
+        else:
+            n['_tbox'] = (ib[0] - tile, ib[1] - tile, ib[2] + tile, ib[3] + tile)
+
+    # ---------- grid layout ----------
+    def grid_layout(self):
+        G = self.spec.get('grid') or {}
+        cgap, rgap = float(G.get('col_gap', 48)), float(G.get('row_gap', 36))
+        pad, hdr = float(G.get('padding', 16)), float(G.get('header', 30))
+        nodes = list(self.nodes.values())
+        for n in nodes:
+            if 'at' not in n:
+                sys.exit(f"layout: grid needs at: [col, row] on node {n['id']}")
+            c, r = n['at'][:2]
+            cs, rs = (n.get('span') or [1, 1])[:2]
+            n['_c'], n['_r'], n['_cs'], n['_rs'] = int(c), int(r), int(cs), int(rs)
+            if n['style'] != 'card':  # icon nodes: compact, not padded for LR edges
+                tile = 10 if (self.T['tile'] or n.get('emphasis')) else 0
+                n['_pad_top'] = tile
+                n['_h'] = tile + self.S + ICON_GAP + tile + n['_th'] + 4
+        ncol = max(n['_c'] + n['_cs'] for n in nodes)
+        nrow = max(n['_r'] + n['_rs'] for n in nodes)
+        grng = {}
+        for gid in self.groups:
+            mem = [self.nodes[i] for i in self._members(gid)]
+            if not mem:
+                self.warnings.append(f'group {gid} has no nodes; not drawn')
+                continue
+            grng[gid] = (min(n['_c'] for n in mem), max(n['_c'] + n['_cs'] - 1 for n in mem),
+                         min(n['_r'] for n in mem), max(n['_r'] + n['_rs'] - 1 for n in mem))
+
+        def edge_extra(side):
+            """Max nesting of group edges on each side of each column/row (per cross position)."""
+            size = ncol if side in ('l', 'r') else nrow
+            out = [0.0] * size
+            for k in range(size):
+                best = 0.0
+                cross = range(nrow) if side in ('l', 'r') else range(ncol)
+                for x in cross:
+                    tot = 0.0
+                    for c0, c1, r0, r1 in grng.values():
+                        if side == 'l' and c0 == k and r0 <= x <= r1:
+                            tot += pad
+                        elif side == 'r' and c1 == k and r0 <= x <= r1:
+                            tot += pad
+                        elif side == 't' and r0 == k and c0 <= x <= c1:
+                            tot += hdr + pad
+                        elif side == 'b' and r1 == k and c0 <= x <= c1:
+                            tot += pad
+                    best = max(best, tot)
+                out[k] = best
+            return out
+        lx, rx, ty, by = edge_extra('l'), edge_extra('r'), edge_extra('t'), edge_extra('b')
+
+        def positions(sizes, before, after, gap):
+            pos, x = [], 0.0
+            for k, sz in enumerate(sizes):
+                x += before[k]
+                pos.append(x)
+                x += sz + after[k] + (gap if k < len(sizes) - 1 else 0)
+            return pos, x
+
+        colw = [0.0] * ncol
+        for n in nodes:
+            if n['_cs'] == 1:
+                colw[n['_c']] = max(colw[n['_c']], n['_w'])
+        colw = [w or CARD_W / 2 for w in colw]
+        for _ in range(3):
+            colx, W0 = positions(colw, lx, rx, cgap)
+            for n in nodes:
+                c, cs = n['_c'], n['_cs']
+                if cs > 1:
+                    avail = colx[c + cs - 1] + colw[c + cs - 1] - colx[c]
+                    if avail < n['_w']:
+                        colw[c + cs - 1] += n['_w'] - avail
+        colx, W0 = positions(colw, lx, rx, cgap)
+        for n in nodes:
+            c, cs = n['_c'], n['_cs']
+            n['_gx'] = (colx[c], colx[c + cs - 1] + colw[c + cs - 1])
+            if n['style'] == 'card':
+                n['_h'] = self.card_size(n, n['_gx'][1] - n['_gx'][0])
+        rowh = [0.0] * nrow
+        for n in nodes:
+            if n['_rs'] == 1:
+                rowh[n['_r']] = max(rowh[n['_r']], n['_h'])
+        rowh = [h or 60 for h in rowh]
+        rowy, H0 = positions(rowh, ty, by, rgap)
+        for n in nodes:
+            r, rs = n['_r'], n['_rs']
+            gy = (rowy[r], rowy[r + rs - 1] + rowh[r + rs - 1])
+            x0, x1 = n['_gx']
+            if n['style'] == 'card':
+                box = (x0, gy[0], x1, gy[1]) if n.get('stretch', True) else (x0, gy[0], x1, gy[0] + n['_h'])
+            else:
+                w, h = n['_w'], n['_h']
+                cx, cy = (x0 + x1) / 2, (gy[0] + gy[1]) / 2
+                box = (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+            self._finish_node(n, box)
+
+        def depth(g):
+            d = 0
+            while g.get('parent'):
+                g = self.groups[g['parent']]
+                d += 1
+            return d
+        for g in sorted(self.groups.values(), key=depth, reverse=True):
+            if g['id'] not in grng:
+                g['_box'] = (0, 0, 0, 0)
+                continue
+            boxes = [n['_box'] for n in nodes if n.get('group') == g['id']]
+            boxes += [k['_box'] for k in self.groups.values() if k.get('parent') == g['id'] and k['id'] in grng]
+            ux0, uy0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+            ux1, uy1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+            g['_box'] = (ux0 - pad, uy0 - pad - hdr, ux1 + pad, uy1 + pad)
+        for g in self.groups.values():
+            if g['id'] not in grng:
+                continue
+            mem = set(self._members(g['id']))
+            for n in nodes:
+                if n['id'] not in mem and rect_overlap(n['_box'], g['_box'], -1):
+                    self.warnings.append(f"node {n['id']} sits inside group {g['id']}'s box but is not a member; move it")
+        self.W0, self.H0 = W0, H0
+        for e in self.edges:
+            e['_custom'] = True
 
     # ---------- graphviz ----------
     def _gid(self, x):
@@ -286,7 +526,7 @@ class Renderer:
 
         def emit(gid, ind):
             g = self.groups[gid]
-            hw = text_w(g.get('label', ''), HEADER_SIZE, 'semibold') + (24 if g['_icon']['status'] != 'none' else 0) + 12
+            hw = self.header_w(g)
             pad = int(g.get('padding', 16))
             L.append(f'{ind}subgraph cluster_{self._gid(gid)} {{')
             L.append(f'{ind}  label=<<TABLE BORDER="0" CELLPADDING="0" CELLSPACING="0"><TR><TD FIXEDSIZE="TRUE" WIDTH="{int(hw)}" '
@@ -375,27 +615,7 @@ class Renderer:
             o = byname[self._gid(n['id'])]
             cx, cy = [float(v) for v in o['pos'].split(',')]
             w, h = float(o['width']) * 72, float(o['height']) * 72
-            n['_cx'], n['_top'] = X(cx), Y(cy) - h / 2
-            n['_box'] = (X(cx) - w / 2, Y(cy) - h / 2, X(cx) + w / 2, Y(cy) + h / 2)
-            if n['_icon']['status'] == 'none':
-                n['_ibox'] = n['_box']
-            else:
-                it = n['_top'] + n['_pad_top']
-                n['_ibox'] = (n['_cx'] - self.S / 2, it, n['_cx'] + self.S / 2, it + self.S)
-            tile = 10 if (self.T['tile'] or n.get('emphasis')) else 0
-            if n['_icon']['status'] == 'none':
-                n['_vbox'] = n['_tbox'] = n['_box']
-            else:
-                ib = n['_ibox']
-                hw = max(self.S / 2 + tile, n['_tw'] / 2 + 2)
-                n['_vbox'] = (n['_cx'] - hw, ib[1] - tile, n['_cx'] + hw, ib[3] + tile + ICON_GAP + n['_th'] + 2)
-                if n.get('emphasis'):
-                    cw = max(self.S + 2 * tile, n['_tw'] + 16)
-                    n['_card'] = (n['_cx'] - cw / 2, ib[1] - tile, n['_cx'] + cw / 2, ib[3] + tile + ICON_GAP + n['_th'] + 6)
-                    n['_vbox'] = n['_card']
-                    n['_tbox'] = n['_card']
-                else:
-                    n['_tbox'] = (ib[0] - tile, ib[1] - tile, ib[2] + tile, ib[3] + tile)
+            self._finish_node(n, (X(cx) - w / 2, Y(cy) - h / 2, X(cx) + w / 2, Y(cy) + h / 2))
         for gid, gr in self.groups.items():
             o = byname.get('cluster_' + self._gid(gid))
             if not o:
@@ -430,7 +650,7 @@ class Renderer:
 
     def _snap_candidates(self, pts, n, at_end):
         """Candidate routes (best first) whose end touches the icon instead of the node's label box."""
-        if n['_icon']['status'] == 'none' or len(pts) < 2:
+        if n['_icon']['status'] == 'none' or n['style'] == 'card' or len(pts) < 2:
             return []
         if not at_end:
             return [list(reversed(c)) for c in self._snap_candidates(list(reversed(pts)), n, True)]
@@ -522,11 +742,56 @@ class Renderer:
             return [(acx, sy), (acx, my), (bcx, my), (bcx, ey)]
         return None
 
+    def _connect_candidates(self, A, B):
+        cands = []
+        c = self._connect(A, B)
+        if c:
+            cands.append(c)
+        ax0, ay0, ax1, ay1 = A
+        bx0, by0, bx1, by1 = B
+        acx, acy, bcx, bcy = (ax0 + ax1) / 2, (ay0 + ay1) / 2, (bx0 + bx1) / 2, (by0 + by1) / 2
+        if bx0 >= ax1 or bx1 <= ax0:  # side by side: L-shapes
+            right = bx0 >= ax1
+            sx, ex = (ax1, bx0) if right else (ax0, bx1)
+            if not (by0 <= acy <= by1):
+                cands.append([(sx, acy), (bcx, acy), (bcx, by0 if bcy > acy else by1)])
+            if not (ay0 <= bcy <= ay1):
+                cands.append([(acx, ay1 if bcy > acy else ay0), (acx, bcy), (ex, bcy)])
+        if by0 >= ay1 or by1 <= ay0:  # stacked: L-shapes
+            down = by0 >= ay1
+            sy, ey = (ay1, by0) if down else (ay0, by1)
+            if not (bx0 <= acx <= bx1):
+                cands.append([(acx, sy), (acx, bcy), (bx0 if bcx > acx else bx1, bcy)])
+            if not (ax0 <= bcx <= ax1):
+                cands.append([(ax1 if bcx > acx else ax0, acy), (bcx, acy), (bcx, ey)])
+        return cands
+
+    def _route_custom(self, e, offset=0.0):
+        A, B = self._box_of(e['from']), self._box_of(e['to'])
+        skip = set(self._members(e['from'])) | set(self._members(e['to']))
+        first = None
+        for c in self._connect_candidates(A, B):
+            if offset and len(c) == 2:
+                (x0, y0), (x1, y1) = c
+                c = [(x0, y0 + offset), (x1, y1 + offset)] if abs(y0 - y1) < 1 else [(x0 + offset, y0), (x1 + offset, y1)]
+            first = first or c
+            if not self._route_hits(c, skip):
+                return c
+        if first:
+            self.warnings.append(f"edge {e['from']}->{e['to']}: no clear route; it crosses another node. Adjust at:/span")
+        return first
+
     def build_edges(self):
+        pairs = {}
+        for e in self.edges:
+            pairs.setdefault(frozenset((e['from'], e['to'])), []).append(e)
+        for es in pairs.values():
+            for k, e in enumerate(es):
+                e['_offset'] = (k - (len(es) - 1) / 2) * 24
         for e in self.edges:
             e['_bezier'] = None
             if e.get('_custom'):
-                pts = self._connect(self._box_of(e['from']), self._box_of(e['to']))
+                pts = self._route_custom(e, e['_offset'])
                 if not pts:
                     self.warnings.append(f"edge {e['from']}->{e['to']}: endpoints overlap (nested?), not drawn")
                     e['_pts'] = None
@@ -570,9 +835,12 @@ class Renderer:
         obstacles = []
         for n in self.nodes.values():
             obstacles.append(('node', n['_box']))
+            if n.get('steps'):
+                pw = self._node_pill_w(n)
+                obstacles.append(('node', (n['_box'][2] - 10 - pw, n['_box'][1] - 11, n['_box'][2] - 10, n['_box'][1] + 11)))
         for g in self.groups.values():
             b = g['_box']
-            obstacles.append(('header', (b[0], b[1], b[0] + text_w(g.get('label', ''), HEADER_SIZE, 'semibold') + 50, b[1] + HEADER_H)))
+            obstacles.append(('header', (b[0], b[1], b[0] + self.header_w(g) + 10, b[1] + HEADER_H)))
         for g in self.groups.values():
             b = g['_box']
             for side in ((b[0], b[1] - 1, b[2], b[1] + 1), (b[0], b[3] - 1, b[2], b[3] + 1),
@@ -622,10 +890,30 @@ class Renderer:
             placed.append(best)
 
     # ---------- canvas ----------
+    def _norm_steps(self):
+        out = []
+        for i, st in enumerate(self.spec.get('steps') or []):
+            st = {'text': st} if isinstance(st, str) else dict(st)
+            st.setdefault('n', i + 1)
+            out.append(st)
+        return out
+
+    def _step_lines(self, st, maxw):
+        T = self.T
+        risk = (self.roles.get('risk') or {}).get('color', '#C5221F')
+        toks = [(w, 'semibold', T['text']) for w in str(st.get('title', '')).split()]
+        toks += [(w, 'regular', T['sub'] if st.get('title') else T['text']) for w in str(st.get('text', '')).split()]
+        lines = wrap_tokens(toks, STEP_SIZE, maxw) if toks else []
+        if st.get('stops'):
+            lines += wrap_tokens([(w, 'semibold', risk) for w in ('Stops: ' + str(st['stops'])).split()], STEP_SIZE, maxw)
+        if st.get('note'):
+            lines += wrap_tokens([(w, 'semibold', T['text']) for w in str(st['note']).split()], STEP_SIZE, maxw)
+        return lines
+
     def compose(self):
         T = self.T
         W, H, _ = PRESETS[self.preset]
-        m = 56 if self.preset != 'auto' else 40
+        m = 48 if self.layout_mode == 'grid' and self.preset != 'auto' else (56 if self.preset != 'auto' else 40)
         title, subtitle = self.spec.get('title'), self.spec.get('subtitle')
         tsize = 34 if self.preset in ('deck', 'linkedin') else 28
         ssize = 18 if self.preset in ('deck', 'linkedin') else 16
@@ -634,53 +922,61 @@ class Renderer:
         if title:
             y += tsize
             self.title_block.append(('title', title, tsize, y))
-            y += 8
+            y += 10
         if subtitle:
             y += ssize
             self.title_block.append(('subtitle', subtitle, ssize, y))
-        top = y + (32 if (title or subtitle) else 0)
-        # legend (steps + edge styles)
-        steps = self.spec.get('steps') or []
-        legend = self.spec.get('legend') or []
+        self.byline = self.spec.get('byline')
+        self.byline_y = (self.title_block[0][3] if self.title_block else m + 14)
+        top = y + (30 if (title or subtitle) else 0)
         canvas_w = W or max(self.W0 + 2 * m, 900)
-        cols = 1 if canvas_w < 1300 or len(steps) <= 2 else (3 if len(steps) > 6 and canvas_w >= 1800 else 2)
-        colw = (canvas_w - 2 * m - (cols - 1) * 32) / cols
-        items = []
-        for i, st in enumerate(steps):
-            txt = st if isinstance(st, str) else st.get('text', '')
-            n = (st.get('n') if isinstance(st, dict) else None) or i + 1
-            items.append(('step', n, wrap(txt, 14, 'regular', colw - 34)))
-        rows = math.ceil(len(items) / cols) if items else 0
-        col_items = [items[c * rows:(c + 1) * rows] for c in range(cols)] if items else []
-        leg_h = 0
-        if items:
-            leg_h = 28 + max(sum(len(it[2]) * 19 + 10 for it in ci) for ci in col_items if ci)
-        if legend:
-            leg_h += 30
+        steps = self._norm_steps()
+        n = len(steps)
+        cols = 1 if canvas_w < 1000 or n <= 2 else (3 if n > 6 and canvas_w >= 1500 else 2)
+        colw = (canvas_w - 2 * m - (cols - 1) * 40) / cols
+        for st in steps:
+            st['_lines'] = self._step_lines(st, colw - 36)
+        rows = math.ceil(n / cols) if n else 0
+        col_items = [steps[c * rows:(c + 1) * rows] for c in range(cols)] if n else []
+        steps_title = self.spec.get('steps_title')
+        steps_h = 0
+        if steps:
+            steps_h = (34 if steps_title else 8) + max(sum(len(st['_lines']) * STEP_LH + 14 for st in ci) for ci in col_items if ci)
+        roles_h = 34 if self.roles and self.spec.get('roles_legend', True) else 0
+        legend = self.spec.get('legend') or []
+        legend_h = 30 if legend else 0
         footer = self.spec.get('footer')
-        foot_h = 26 if footer else 0
-        bottom_reserved = leg_h + foot_h + (20 if leg_h else 0)
-        leg_gap = 44 if leg_h else 0
+        foot_h = 24 if footer else 0
+        gap = 34 if steps_h else (24 if (roles_h or legend_h or foot_h) else 0)
+        tail = roles_h + legend_h + foot_h
         if W is None:
             s = float(self.spec.get('scale', 1.0))
-            H = top + self.H0 * s + leg_gap + leg_h + foot_h + m + (12 if foot_h else 0)
+            H = top + self.H0 * s + gap + steps_h + tail + m
             W = canvas_w
-            ox = (W - self.W0 * s) / 2
-            oy = top
+            ox, oy = (W - self.W0 * s) / 2, top
         else:
-            availW, availH = W - 2 * m, H - top - bottom_reserved - m
+            availW, availH = W - 2 * m, H - top - gap - steps_h - tail - m
             s = min(availW / self.W0, availH / self.H0, float(self.spec.get('max_scale', 1.5)))
             ox = (W - self.W0 * s) / 2
-            block = self.H0 * s + leg_gap + leg_h
-            oy = top + max(0, (H - top - foot_h - m - block) / 2 - 10)
+            block = self.H0 * s + gap + steps_h
+            oy = top + max(0, (H - top - tail - m - block) / 2)
         self.W, self.H, self.m, self.s, self.ox, self.oy = W, H, m, s, ox, oy
-        if s * LABEL_SIZE < 9.5:
-            self.warnings.append(f'diagram is dense for preset {self.preset}: labels render at {s * LABEL_SIZE:.1f}px. '
-                                 'Split it, switch direction, or use preset auto.')
+        smallest = min([CARD_DESC if nd['style'] == 'card' else LABEL_SIZE for nd in self.nodes.values()] + [LABEL_SIZE])
+        self.smallest_px = s * smallest
+        if s * smallest < 9.5:
+            self.warnings.append(f'diagram is dense for preset {self.preset}: smallest text renders at {s * smallest:.1f}px. '
+                                 'Split it, change the layout, or use preset auto.')
         self.legend_items, self.legend_cols, self.legend_colw = col_items, cols, colw
-        self.legend_top = oy + self.H0 * s + leg_gap
+        self.steps_title = steps_title
+        self.legend_top = oy + self.H0 * s + gap
         self.footer = footer
         self.legend_lines = legend
+        y = H - m
+        self.footer_y = y if footer else None
+        y -= foot_h
+        self.legend_y = y - 6 if legend else None
+        y -= legend_h
+        self.roles_y = y - 8 if roles_h else None
 
     # ---------- SVG ----------
     def color(self, c):
@@ -690,8 +986,38 @@ class Renderer:
             return self.T[c]
         return c
 
+    def _depth(self, g):
+        d = 0
+        while g.get('parent'):
+            g = self.groups[g['parent']]
+            d += 1
+        return d
+
+    def _tspans(self, line, x, y, size):
+        """One line of (word, weight, colour) tokens -> one <text>; the renderer positions the runs itself."""
+        runs = []
+        for w, wt, col in line:
+            if runs and runs[-1][1] == wt and runs[-1][2] == col:
+                runs[-1][0].append(w)
+            else:
+                runs.append([[w], wt, col])
+        parts = []
+        for k, (words, wt, col) in enumerate(runs):
+            t = (' ' if k else '') + ' '.join(words)
+            fw = ' font-weight="600"' if wt == 'semibold' else ''
+            parts.append(f'<tspan fill="{col}"{fw}>{esc(t)}</tspan>')
+        return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" xml:space="preserve">' + ''.join(parts) + '</text>'
+
+    def _badge(self, cx, cy, num, r=9, size=11):
+        return (f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r}" fill="{self.step_bg}"/>'
+                f'<text x="{cx:.1f}" y="{cy + size * 0.36:.1f}" font-size="{size}" font-weight="600" fill="{self.step_fg}" '
+                f'text-anchor="middle">{esc(num)}</text>')
+
+    def _node_pill_w(self, n):
+        return text_w(' · '.join(str(x) for x in n['steps']), 12, 'semibold') + 20
+
     def svg(self):
-        T, S = self.T, self.S
+        T = self.T
         out = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{self.W:.0f}" '
                f'height="{self.H:.0f}" viewBox="0 0 {self.W:.0f} {self.H:.0f}" font-family="{esc(FONT_FAMILY)}">']
         colors = {self.color(e.get('color')) for e in self.edges} | {T['edge']}
@@ -710,22 +1036,18 @@ class Renderer:
                 out.append(f'<text x="{self.m}" y="{y}" font-size="{size}" font-weight="600" fill="{T["text"]}">{esc(txt)}</text>')
             else:
                 out.append(f'<text x="{self.m}" y="{y}" font-size="{size}" fill="{T["sub"]}">{esc(txt)}</text>')
+        if self.byline:
+            out.append(f'<text x="{self.W - self.m:.1f}" y="{self.byline_y}" font-size="14" fill="{T["sub"]}" text-anchor="end">{esc(self.byline)}</text>')
         out.append(f'<g transform="translate({self.ox:.1f},{self.oy:.1f}) scale({self.s:.4f})">')
-        # groups, outermost first
-        def depth(g):
-            d = 0
-            while g.get('parent'):
-                g = self.groups[g['parent']]
-                d += 1
-            return d
-        ti = 1 if self.theme_name == 'dark' else 0
-        for g in sorted(self.groups.values(), key=depth):
+        groups = sorted(self.groups.values(), key=self._depth)
+        for g in groups:
             x0, y0, x1, y1 = g['_box']
-            fill, stroke, dash, hcol = GROUP_STYLES[g['style']][ti]
+            if x1 <= x0:
+                continue
+            fill, stroke, dash, hcol = self.gstyle(g)
             dash_attr = f' stroke-dasharray="{dash}"' if dash else ''
             out.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{x1 - x0:.1f}" height="{y1 - y0:.1f}" rx="12" fill="{fill}" '
                        f'stroke="{stroke}" stroke-width="1.4"{dash_attr}/>')
-        # edges
         for e in self.edges:
             if not e.get('_pts'):
                 continue
@@ -733,8 +1055,8 @@ class Renderer:
             cid = c.strip('#')
             dash = {'dashed': ' stroke-dasharray="7 5"', 'dotted': ' stroke-dasharray="2 4"'}.get(e.get('style', 'solid'), '')
             if e.get('_bezier') and self.edge_mode != 'ortho':
-                s, pts, tip = e['_bezier']
-                d = (f'M{s[0]:.1f},{s[1]:.1f} L' if s else 'M') + f'{pts[0][0]:.1f},{pts[0][1]:.1f}'
+                s0, pts, tip = e['_bezier']
+                d = (f'M{s0[0]:.1f},{s0[1]:.1f} L' if s0 else 'M') + f'{pts[0][0]:.1f},{pts[0][1]:.1f}'
                 for k in range(1, len(pts) - 2, 3):
                     d += ' C' + ' '.join(f'{p[0]:.1f},{p[1]:.1f}' for p in pts[k:k + 3])
                 if tip:
@@ -744,12 +1066,10 @@ class Renderer:
             ms = f' marker-start="url(#as{cid})"' if e.get('_start_arrow') else ''
             out.append(f'<path d="{d}" fill="none" stroke="{c}" stroke-width="1.6" stroke-linejoin="round"{dash} '
                        f'marker-end="url(#ae{cid})"{ms}/>')
-        # edge labels
         for e in self.edges:
             b = e.get('_label_box')
             if not b:
                 continue
-            c = self.color(e.get('color'))
             x0, y0, x1, y1 = b
             cy = (y0 + y1) / 2
             if e.get('label'):
@@ -757,63 +1077,124 @@ class Renderer:
                            f'stroke="{T["card_stroke"]}" stroke-width="0.8"/>')
             tx = x0 + 6
             if e.get('step'):
-                out.append(f'<circle cx="{x0 + 10:.1f}" cy="{cy:.1f}" r="9" fill="{T["accent"]}"/>')
-                out.append(f'<text x="{x0 + 10:.1f}" y="{cy + 3.8:.1f}" font-size="11" font-weight="600" fill="#FFFFFF" '
-                           f'text-anchor="middle">{esc(e["step"])}</text>')
+                out.append(self._badge(x0 + 10, cy, e['step']))
                 tx = x0 + 24
             if e.get('label'):
                 out.append(f'<text x="{tx:.1f}" y="{cy + 3.8:.1f}" font-size="11" fill="{T["sub"]}">{esc(e["label"])}</text>')
-        # group headers drawn over edges, on a patch of the group's own fill
-        for g in sorted(self.groups.values(), key=depth):
+        for g in groups:  # headers over edges, on a patch of the group's own fill
             x0, y0, x1, y1 = g['_box']
-            fill, stroke, dash, hcol = GROUP_STYLES[g['style']][ti]
-            under = fill
-            anc = g
+            if x1 <= x0:
+                continue
+            fill, stroke, dash, hcol = self.gstyle(g)
+            under, anc = fill, g
             while under == 'none':
                 anc = self.groups.get(anc.get('parent')) if anc.get('parent') else None
-                under = GROUP_STYLES[anc['style']][ti][0] if anc else ('none' if self.transparent else T['bg'])
-            hw = text_w(g.get('label', ''), HEADER_SIZE, 'semibold') + (24 if g['_icon']['status'] != 'none' else 0) + 10
+                under = self.gstyle(anc)[0] if anc else ('none' if self.transparent else T['bg'])
             if under != 'none':
-                out.append(f'<rect x="{x0 + 7:.1f}" y="{y0 + 5:.1f}" width="{hw:.1f}" height="22" rx="5" fill="{under}"/>')
+                out.append(f'<rect x="{x0 + 7:.1f}" y="{y0 + 5:.1f}" width="{self.header_w(g) - 2:.1f}" height="22" rx="5" fill="{under}"/>')
             hx = x0 + 12
             if g['_icon']['status'] != 'none':
                 uri = icon_data_uri(g['_icon']['path'], stroke_color=hcol if g['_icon'].get('mono') == 'stroke' else None)
                 out.append(f'<image x="{hx:.1f}" y="{y0 + 7:.1f}" width="18" height="18" href="{uri}" xlink:href="{uri}" '
                            'preserveAspectRatio="xMidYMid meet"/>')
                 hx += 24
-            out.append(f'<text x="{hx:.1f}" y="{y0 + 21:.1f}" font-size="{HEADER_SIZE}" font-weight="600" fill="{hcol}">'
-                       f'{esc(g.get("label", ""))}</text>')
-        # nodes
+            ls = ' letter-spacing="1.2"' if self.caps else ''
+            out.append(f'<text x="{hx:.1f}" y="{y0 + 21:.1f}" font-size="{HEADER_SIZE}" font-weight="600" fill="{hcol}"{ls}>'
+                       f'{esc(self.header_text(g))}</text>')
         for n in self.nodes.values():
-            out.extend(self._svg_node(n))
+            out.extend(self._svg_card(n) if n['style'] == 'card' else self._svg_node(n))
+            if n.get('steps'):
+                pw = self._node_pill_w(n)
+                px1 = n['_box'][2] - 10
+                py = n['_box'][1]
+                txt = ' · '.join(str(x) for x in n['steps'])
+                out.append(f'<rect x="{px1 - pw:.1f}" y="{py - 11:.1f}" width="{pw:.1f}" height="22" rx="11" fill="{self.step_bg}"/>')
+                out.append(f'<text x="{px1 - pw / 2:.1f}" y="{py + 4.3:.1f}" font-size="12" font-weight="600" fill="{self.step_fg}" '
+                           f'text-anchor="middle">{esc(txt)}</text>')
         out.append('</g>')
-        # legend
+        # numbered steps
         if self.legend_items:
             y0 = self.legend_top
-            out.append(f'<line x1="{self.m}" y1="{y0 - 6:.1f}" x2="{self.W - self.m:.1f}" y2="{y0 - 6:.1f}" stroke="{T["card_stroke"]}" stroke-width="1"/>')
+            if self.steps_title:
+                t = self.steps_title.upper()
+                out.append(f'<text x="{self.m}" y="{y0 + 12:.1f}" font-size="13" font-weight="600" fill="{T["sub"]}" letter-spacing="1.3">{esc(t)}</text>')
+                y0 += 34
+            else:
+                y0 += 8
             for ci, col in enumerate(self.legend_items):
-                x = self.m + ci * (self.legend_colw + 32)
-                y = y0 + 22
-                for _, num, lines in col:
-                    out.append(f'<circle cx="{x + 10}" cy="{y - 4.5:.1f}" r="10" fill="{T["accent"]}"/>')
-                    out.append(f'<text x="{x + 10}" y="{y:.1f}" font-size="12" font-weight="600" fill="#FFFFFF" text-anchor="middle">{esc(num)}</text>')
-                    for li, ln in enumerate(lines):
-                        out.append(f'<text x="{x + 30}" y="{y + li * 19:.1f}" font-size="14" fill="{T["text"]}">{esc(ln)}</text>')
-                    y += len(lines) * 19 + 10
-        if self.legend_lines:
+                x = self.m + ci * (self.legend_colw + 40)
+                y = y0 + 14
+                for st in col:
+                    out.append(self._badge(x + 11, y - 5, st['n'], r=11, size=12))
+                    for li, ln in enumerate(st['_lines']):
+                        out.append(self._tspans(ln, x + 32, y + li * STEP_LH, STEP_SIZE))
+                    y += len(st['_lines']) * STEP_LH + 14
+        if self.roles_y is not None:
             x = self.m
-            y = self.H - self.m - (26 if self.footer else 0) - 8
+            for rid, r in self.roles.items():
+                out.append(f'<rect x="{x}" y="{self.roles_y - 12:.1f}" width="15" height="15" rx="3" fill="{r.get("color", "#64748B")}"/>')
+                lab = r.get('label', rid)
+                out.append(f'<text x="{x + 23}" y="{self.roles_y:.1f}" font-size="14.5" fill="{T["text"]}">{esc(lab)}</text>')
+                x += 23 + text_w(lab, 14.5) + 48
+        if self.legend_y is not None:
+            x = self.m
+            y = self.legend_y
             for item in self.legend_lines:
-                st = item.get('style', 'solid')
-                dash = {'dashed': ' stroke-dasharray="7 5"', 'dotted': ' stroke-dasharray="2 4"'}.get(st, '')
+                dash = {'dashed': ' stroke-dasharray="7 5"', 'dotted': ' stroke-dasharray="2 4"'}.get(item.get('style', 'solid'), '')
                 c = self.color(item.get('color'))
                 out.append(f'<line x1="{x}" y1="{y - 4}" x2="{x + 36}" y2="{y - 4}" stroke="{c}" stroke-width="1.6"{dash} marker-end="url(#ae{c.strip("#")})"/>')
                 out.append(f'<text x="{x + 46}" y="{y}" font-size="13" fill="{T["sub"]}">{esc(item.get("text", ""))}</text>')
                 x += 46 + text_w(item.get('text', ''), 13) + 36
-        if self.footer:
-            out.append(f'<text x="{self.m}" y="{self.H - self.m + 4:.1f}" font-size="12" fill="{T["sub"]}">{esc(self.footer)}</text>')
+        if self.footer_y is not None:
+            out.append(f'<text x="{self.m}" y="{self.footer_y:.1f}" font-size="12" fill="{T["sub"]}">{esc(self.footer)}</text>')
         out.append('</svg>')
         return '\n'.join(out)
+
+    def _card_tile(self, n):
+        """Icon tile colours for a card: role tint in light theme, light tile in dark theme."""
+        role = self.roles.get(n.get('role')) if n.get('role') else None
+        rc = role.get('color') if role else None
+        if self.theme_name == 'dark':
+            return '#F1F5F9', (rc or '#475569'), rc
+        return (mix(rc, '#FFFFFF', 0.9) if rc else '#F3F4F6'), (mix(rc, '#FFFFFF', 0.45) if rc else '#D1D5DB'), rc
+
+    def _svg_card(self, n):
+        T = self.T
+        o = []
+        x0, y0, x1, y1 = n['_box']
+        em = n.get('emphasis')
+        o.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{x1 - x0:.1f}" height="{y1 - y0:.1f}" rx="10" fill="{T["card_fill"]}" '
+                 f'stroke="{T["accent"] if em else T["card_stroke"]}" stroke-width="{1.8 if em else 1.2}"/>')
+        has_icon = n['_icon']['status'] != 'none'
+        tx = x0 + CARD_PAD
+        if has_icon:
+            fill, stroke, rc = self._card_tile(n)
+            ix, iy = x0 + CARD_PAD, (y0 + y1) / 2 - CARD_TILE / 2
+            o.append(f'<rect x="{ix:.1f}" y="{iy:.1f}" width="{CARD_TILE}" height="{CARD_TILE}" rx="9" fill="{fill}" stroke="{stroke}" stroke-width="1.1"/>')
+            ic = n['_icon']
+            mono = ic.get('mono') == 'stroke'
+            uri = icon_data_uri(ic['path'], stroke_color=(rc or T['generic']) if mono else None)
+            inset = 9 if mono else 8
+            o.append(f'<image x="{ix + inset:.1f}" y="{iy + inset:.1f}" width="{CARD_TILE - 2 * inset}" height="{CARD_TILE - 2 * inset}" '
+                     f'href="{uri}" xlink:href="{uri}" preserveAspectRatio="xMidYMid meet"/>')
+            if ic.get('badge_path'):
+                r = 8.5
+                bx, by = ix + CARD_TILE - 2, iy + CARD_TILE - 2
+                buri = icon_data_uri(ic['badge_path'])
+                o.append(f'<circle cx="{bx:.1f}" cy="{by:.1f}" r="{r}" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>')
+                o.append(f'<image x="{bx - 5.5:.1f}" y="{by - 5.5:.1f}" width="11" height="11" href="{buri}" xlink:href="{buri}" '
+                         'preserveAspectRatio="xMidYMid meet"/>')
+            tx = ix + CARD_TILE + 12
+        th = len(n['_title']) * CARD_TLH + len(n['_desc']) * CARD_DLH
+        y = (y0 + y1) / 2 - th / 2 + 15
+        for ln in n['_title']:
+            o.append(f'<text x="{tx:.1f}" y="{y:.1f}" font-size="{CARD_TITLE}" font-weight="600" fill="{T["text"]}">{esc(ln)}</text>')
+            y += CARD_TLH
+        y -= 2
+        for ln in n['_desc']:
+            o.append(f'<text x="{tx:.1f}" y="{y:.1f}" font-size="{CARD_DESC}" fill="{T["sub"]}">{esc(ln)}</text>')
+            y += CARD_DLH
+        return o
 
     def _svg_node(self, n):
         T, S = self.T, self.S
@@ -862,11 +1243,13 @@ class Renderer:
 
     # ---------- draw.io ----------
     def drawio(self):
+        """Editable draw.io file at diagram scale 1: same positions as the SVG, every element a separate cell."""
         T = self.T
-        ti = 1 if self.theme_name == 'dark' else 0
-        ox, oy = self.m, self.oy if self.preset == 'auto' else (self.title_block[-1][3] + 40 if self.title_block else self.m)
+        top = (self.title_block[-1][3] + 30) if self.title_block else self.m
+        ox, oy = self.m, top
         X = lambda x: round(x + ox, 1)
         Y = lambda y: round(y + oy, 1)
+        page_w = max(self.W, self.W0 + 2 * self.m)
         mxfile = ET.Element('mxfile', host='arch-diagram', type='device')
         dg = ET.SubElement(mxfile, 'diagram', id='arch', name=str(self.spec.get('title', 'Architecture'))[:60])
         model = ET.SubElement(dg, 'mxGraphModel', dx='1200', dy='800', grid='0', gridSize='10', guides='1', tooltips='1',
@@ -875,75 +1258,102 @@ class Renderer:
         ET.SubElement(root, 'mxCell', id='0')
         ET.SubElement(root, 'mxCell', id='1', parent='0')
         ids = {}
+        F = 'fontFamily=Inter;html=1;'
 
-        def cell(cid, value, style, x, y, w, h, vertex=True):
-            c = ET.SubElement(root, 'mxCell', id=cid, value=value, style=style, parent='1', **({'vertex': '1'} if vertex else {}))
-            ET.SubElement(c, 'mxGeometry', x=str(x), y=str(y), width=str(round(w, 1)), height=str(round(h, 1)), **{'as': 'geometry'})
+        def cell(cid, value, style, x, y, w, h):
+            c = ET.SubElement(root, 'mxCell', id=cid, value=value, style=style, parent='1', vertex='1')
+            ET.SubElement(c, 'mxGeometry', x=str(round(x, 1)), y=str(round(y, 1)), width=str(round(w, 1)), height=str(round(h, 1)), **{'as': 'geometry'})
             return c
 
-        for kind, txt, size, y in self.title_block:
-            cell(f't_{kind}', esc(txt), f'text;html=1;align=left;verticalAlign=bottom;fontSize={size};'
-                 f'fontColor={T["text"] if kind == "title" else T["sub"]};{"fontStyle=1;" if kind == "title" else ""}fontFamily=Inter;',
-                 self.m, y - size - 4, max(600, text_w(txt, size, 'semibold') + 40), size + 8)
+        def img(cid, path, x, y, w, h, stroke=None, extra=''):
+            uri = icon_data_uri(path, stroke_color=stroke, for_drawio=True)
+            return cell(cid, '', f'shape=image;{F}imageAspect=1;aspect=fixed;{extra}image={uri};', x, y, w, h)
 
-        def depth(g):
-            d = 0
-            while g.get('parent'):
-                g = self.groups[g['parent']]
-                d += 1
-            return d
-        for g in sorted(self.groups.values(), key=depth):
+        for kind, txt, size, y in self.title_block:
+            cell(f't_{kind}', esc(txt), f'text;{F}align=left;verticalAlign=bottom;fontSize={size};'
+                 f'fontColor={T["text"] if kind == "title" else T["sub"]};{"fontStyle=1;" if kind == "title" else ""}',
+                 self.m, y - size - 4, max(600, text_w(txt, size, 'semibold') + 40), size + 8)
+        if self.byline:
+            cell('t_byline', esc(self.byline), f'text;{F}align=right;verticalAlign=bottom;fontSize=14;fontColor={T["sub"]};',
+                 page_w - self.m - 500, self.byline_y - 18, 500, 22)
+        for g in sorted(self.groups.values(), key=self._depth):
             x0, y0, x1, y1 = g['_box']
-            fill, stroke, dash, hcol = GROUP_STYLES[g['style']][ti]
+            if x1 <= x0:
+                continue
+            fill, stroke, dash, hcol = self.gstyle(g)
             has_icon = g['_icon']['status'] != 'none'
-            st = (f'rounded=1;absoluteArcSize=1;arcSize=24;html=1;whiteSpace=wrap;verticalAlign=top;align=left;'
-                  f'spacingLeft={36 if has_icon else 12};spacingTop=4;fontStyle=1;fontSize={HEADER_SIZE};fontColor={hcol};fontFamily=Inter;'
-                  f'fillColor={fill if fill != "none" else "none"};strokeColor={stroke if stroke != "none" else "none"};strokeWidth=1.4;'
-                  + ('dashed=1;dashPattern=6 4;' if dash else '') + 'container=0;')
+            st = (f'rounded=1;absoluteArcSize=1;arcSize=24;{F}whiteSpace=wrap;verticalAlign=top;align=left;'
+                  f'spacingLeft={36 if has_icon else 12};spacingTop=4;fontStyle=1;fontSize={HEADER_SIZE};fontColor={hcol};'
+                  f'fillColor={fill};strokeColor={stroke};strokeWidth=1.4;' + ('dashed=1;dashPattern=6 4;' if dash else '') + 'container=0;')
             gid = 'g_' + g['id']
             ids[g['id']] = gid
-            cell(gid, esc(g.get('label', '')), st, X(x0), Y(y0), x1 - x0, y1 - y0)
+            cell(gid, esc(self.header_text(g)), st, X(x0), Y(y0), x1 - x0, y1 - y0)
             if has_icon:
-                uri = icon_data_uri(g['_icon']['path'], stroke_color=hcol if g['_icon'].get('mono') == 'stroke' else None, for_drawio=True)
-                cell(gid + '_icon', '', f'shape=image;html=1;imageAspect=1;aspect=fixed;image={uri};', X(x0 + 12), Y(y0 + 7), 18, 18)
+                img(gid + '_icon', g['_icon']['path'], X(x0 + 12), Y(y0 + 7), 18, 18,
+                    stroke=hcol if g['_icon'].get('mono') == 'stroke' else None)
         for n in self.nodes.values():
             nid = 'n_' + n['id']
             ids[n['id']] = nid
-            lab = '<br>'.join(f'<b>{esc(l)}</b>' for l in n['_lines'])
-            if n['_sub']:
-                lab += '<br>' + '<br>'.join(f'<font style="font-size:{SUB_SIZE}px" color="{T["sub"]}">{esc(l)}</font>' for l in n['_sub'])
-            if n['_icon']['status'] == 'none':
+            ic = n['_icon']
+            if n['style'] == 'card':
                 x0, y0, x1, y1 = n['_box']
-                cell(nid, lab, f'rounded=1;absoluteArcSize=1;arcSize=20;whiteSpace=wrap;html=1;fontSize={LABEL_SIZE};fontFamily=Inter;'
+                has_icon = ic['status'] != 'none'
+                lab = '<br>'.join(f'<b>{esc(l)}</b>' for l in n['_title'])
+                if n['_desc']:
+                    lab += '<br><font style="font-size:13px" color="' + T['sub'] + '">' + esc(' '.join(n['_desc'])) + '</font>'
+                cell(nid, lab, f'rounded=1;absoluteArcSize=1;arcSize=20;whiteSpace=wrap;{F}align=left;verticalAlign=middle;'
+                     f'spacingLeft={CARD_PAD + (CARD_TILE + 12 if has_icon else 0)};spacingRight={CARD_PAD};fontSize={CARD_TITLE};'
                      f'fillColor={T["card_fill"]};strokeColor={T["accent"] if n.get("emphasis") else T["card_stroke"]};fontColor={T["text"]};',
                      X(x0), Y(y0), x1 - x0, y1 - y0)
-                continue
-            ic = n['_icon']
-            uri = icon_data_uri(ic['path'], stroke_color=T['generic'] if ic.get('mono') == 'stroke' else None, for_drawio=True)
-            ix0, iy0, ix1, iy1 = n['_ibox']
-            tile = 10 if (T['tile'] or n.get('emphasis')) else 0
-            extra = f'imageBackground={T["tile"]};' if T['tile'] else ''
-            if n.get('emphasis'):
-                extra = f'imageBackground={T["tile"] or T["card_fill"]};imageBorder={T["accent"]};'
-            cell(nid, lab, f'shape=image;html=1;verticalLabelPosition=bottom;verticalAlign=top;labelBackgroundColor=none;'
-                 f'imageAspect=1;aspect=fixed;whiteSpace=nowrap;spacingTop={tile};fontSize={LABEL_SIZE};fontFamily=Inter;'
-                 f'fontColor={T["text"]};{extra}image={uri};', X(ix0), Y(iy0), self.S, self.S)
-            if ic.get('badge_path'):
-                r = self.S * 0.22
-                buri = icon_data_uri(ic['badge_path'], for_drawio=True)
-                cell(nid + '_badge', '', f'shape=image;html=1;imageAspect=1;aspect=fixed;imageBackground=#FFFFFF;imageBorder=#CBD5E1;image={buri};',
-                     X(ix1 - r * 1.1), Y(iy1 - r * 1.1), r * 1.5, r * 1.5)
-        circ = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+                if has_icon:
+                    fill, stroke, rc = self._card_tile(n)
+                    iy = (y0 + y1) / 2 - CARD_TILE / 2
+                    cell(nid + '_tile', '', f'rounded=1;absoluteArcSize=1;arcSize=18;{F}fillColor={fill};strokeColor={stroke};',
+                         X(x0 + CARD_PAD), Y(iy), CARD_TILE, CARD_TILE)
+                    mono = ic.get('mono') == 'stroke'
+                    inset = 9 if mono else 8
+                    img(nid + '_icon', ic['path'], X(x0 + CARD_PAD + inset), Y(iy + inset), CARD_TILE - 2 * inset, CARD_TILE - 2 * inset,
+                        stroke=(rc or T['generic']) if mono else None)
+                    if ic.get('badge_path'):
+                        img(nid + '_badge', ic['badge_path'], X(x0 + CARD_PAD + CARD_TILE - 9), Y(iy + CARD_TILE - 9), 14, 14,
+                            extra='imageBackground=#FFFFFF;imageBorder=#CBD5E1;')
+            elif ic['status'] == 'none':
+                x0, y0, x1, y1 = n['_box']
+                lab = '<br>'.join(f'<b>{esc(l)}</b>' for l in n['_lines'])
+                if n['_sub']:
+                    lab += '<br>' + '<br>'.join(f'<font style="font-size:{SUB_SIZE}px" color="{T["sub"]}">{esc(l)}</font>' for l in n['_sub'])
+                cell(nid, lab, f'rounded=1;absoluteArcSize=1;arcSize=20;whiteSpace=wrap;{F}fontSize={LABEL_SIZE};'
+                     f'fillColor={T["card_fill"]};strokeColor={T["accent"] if n.get("emphasis") else T["card_stroke"]};fontColor={T["text"]};',
+                     X(x0), Y(y0), x1 - x0, y1 - y0)
+            else:
+                lab = '<br>'.join(f'<b>{esc(l)}</b>' for l in n['_lines'])
+                if n['_sub']:
+                    lab += '<br>' + '<br>'.join(f'<font style="font-size:{SUB_SIZE}px" color="{T["sub"]}">{esc(l)}</font>' for l in n['_sub'])
+                ix0, iy0, ix1, iy1 = n['_ibox']
+                tile = 10 if (T['tile'] or n.get('emphasis')) else 0
+                extra = f'imageBackground={T["tile"]};' if T['tile'] else ''
+                if n.get('emphasis'):
+                    extra = f'imageBackground={T["tile"] or T["card_fill"]};imageBorder={T["accent"]};'
+                uri = icon_data_uri(ic['path'], stroke_color=T['generic'] if ic.get('mono') == 'stroke' else None, for_drawio=True)
+                cell(nid, lab, f'shape=image;{F}verticalLabelPosition=bottom;verticalAlign=top;labelBackgroundColor=none;'
+                     f'imageAspect=1;aspect=fixed;whiteSpace=nowrap;spacingTop={tile};fontSize={LABEL_SIZE};'
+                     f'fontColor={T["text"]};{extra}image={uri};', X(ix0), Y(iy0), self.S, self.S)
+                if ic.get('badge_path'):
+                    r = self.S * 0.22
+                    img(nid + '_badge', ic['badge_path'], X(ix1 - r * 1.1), Y(iy1 - r * 1.1), r * 1.5, r * 1.5,
+                        extra='imageBackground=#FFFFFF;imageBorder=#CBD5E1;')
+            if n.get('steps'):
+                pw = self._node_pill_w(n)
+                cell(nid + '_steps', esc(' · '.join(str(x) for x in n['steps'])),
+                     f'rounded=1;arcSize=50;{F}fillColor={self.step_bg};strokeColor=none;fontColor={self.step_fg};fontSize=12;fontStyle=1;',
+                     X(n['_box'][2] - 10 - pw), Y(n['_box'][1] - 11), pw, 22)
         for e in self.edges:
             if not e.get('_pts'):
                 continue
             c = self.color(e.get('color'))
             val = esc(e.get('label', ''))
-            if e.get('step'):
-                k = int(e['step']) if str(e['step']).isdigit() else 0
-                val = (circ[k - 1] if 1 <= k <= 20 else f'({e["step"]})') + (' ' + val if val else '')
-            style = ('edgeStyle=orthogonalEdgeStyle;rounded=1;' if self.edge_mode == 'ortho' else 'curved=1;') + \
-                    f'html=1;endArrow=block;endFill=1;endSize=6;strokeColor={c};strokeWidth=1.6;fontSize=11;fontFamily=Inter;' \
+            style = ('edgeStyle=orthogonalEdgeStyle;rounded=1;' if self.edge_mode == 'ortho' or e.get('_custom') else 'curved=1;') + \
+                    f'{F}endArrow=block;endFill=1;endSize=6;strokeColor={c};strokeWidth=1.6;fontSize=11;' \
                     f'fontColor={T["sub"]};labelBackgroundColor={T["pill_bg"]};'
             if e.get('style') == 'dashed':
                 style += 'dashed=1;dashPattern=7 5;'
@@ -951,29 +1361,59 @@ class Renderer:
                 style += 'dashed=1;dashPattern=2 4;'
             if e.get('_start_arrow'):
                 style += 'startArrow=block;startFill=1;startSize=6;'
+            p0, p1 = e['_pts'][0], e['_pts'][-1]
             ce = ET.SubElement(root, 'mxCell', id=f'e_{e["i"]}', value=val, style=style, parent='1', edge='1',
                                source=ids[e['from']], target=ids[e['to']])
             geo = ET.SubElement(ce, 'mxGeometry', relative='1', **{'as': 'geometry'})
             inner = e['_pts'][1:-1]
-            if inner and self.edge_mode == 'ortho':
+            if inner and (self.edge_mode == 'ortho' or e.get('_custom')):
                 arr = ET.SubElement(geo, 'Array', **{'as': 'points'})
                 for p in inner:
                     ET.SubElement(arr, 'mxPoint', x=str(X(p[0])), y=str(Y(p[1])))
-            # explicit endpoints keep the route identical to the SVG
-            ET.SubElement(geo, 'mxPoint', x=str(X(e['_pts'][0][0])), y=str(Y(e['_pts'][0][1])), **{'as': 'sourcePoint'})
-            ET.SubElement(geo, 'mxPoint', x=str(X(e['_pts'][-1][0])), y=str(Y(e['_pts'][-1][1])), **{'as': 'targetPoint'})
-        # legend
-        ly = Y(self.H0) + 40
+            ET.SubElement(geo, 'mxPoint', x=str(X(p0[0])), y=str(Y(p0[1])), **{'as': 'sourcePoint'})
+            ET.SubElement(geo, 'mxPoint', x=str(X(p1[0])), y=str(Y(p1[1])), **{'as': 'targetPoint'})
+            if e.get('step') and e.get('_label_box'):
+                b = e['_label_box']
+                cell(f'e_{e["i"]}_step', esc(e['step']), f'ellipse;{F}fillColor={self.step_bg};strokeColor=none;fontColor={self.step_fg};'
+                     'fontSize=11;fontStyle=1;', X(b[0] + 1), Y((b[1] + b[3]) / 2 - 9), 18, 18)
+        # steps, roles, legend lines and footer below the diagram
+        ly = Y(self.H0) + 36
+        if self.steps_title:
+            cell('steps_title', esc(self.steps_title.upper()), f'text;{F}align=left;fontSize=13;fontStyle=1;fontColor={T["sub"]};',
+                 self.m, ly, 600, 22)
+            ly += 34
+        col_h = 0
         for ci, col in enumerate(self.legend_items):
-            for _, num, lines in col:
-                k = int(num) if str(num).isdigit() else 0
-                txt = (circ[k - 1] if 1 <= k <= 20 else f'({num})') + ' ' + ' '.join(lines)
-                cell(f'leg_{num}', esc(txt), f'text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=14;fontFamily=Inter;fontColor={T["text"]};',
-                     self.m + ci * (self.legend_colw + 32), ly, self.legend_colw, 24 * len(lines))
-            ly2 = ly
+            y = ly
+            for st in col:
+                x = self.m + ci * (self.legend_colw + 40)
+                cell(f'step_{st["n"]}_n', esc(st['n']), f'ellipse;{F}fillColor={self.step_bg};strokeColor=none;fontColor={self.step_fg};'
+                     'fontSize=12;fontStyle=1;', x, y, 22, 22)
+                parts = []
+                if st.get('title'):
+                    parts.append(f'<b>{esc(st["title"])}</b> ')
+                parts.append(f'<font color="{T["sub"] if st.get("title") else T["text"]}">{esc(st.get("text", ""))}</font>')
+                risk = (self.roles.get('risk') or {}).get('color', '#C5221F')
+                if st.get('stops'):
+                    parts.append(f'<br><b><font color="{risk}">Stops: {esc(st["stops"])}</font></b>')
+                if st.get('note'):
+                    parts.append(f'<br><b>{esc(st["note"])}</b>')
+                h = len(st['_lines']) * STEP_LH + 4
+                cell(f'step_{st["n"]}', ''.join(parts), f'text;{F}align=left;verticalAlign=top;whiteSpace=wrap;fontSize=14;'
+                     f'fontColor={T["text"]};spacingTop=0;', x + 30, y - 2, self.legend_colw - 34, h)
+                y += len(st['_lines']) * STEP_LH + 14
+            col_h = max(col_h, y - ly)
+        ly += col_h + 16
+        if self.roles_y is not None:
+            x = self.m
+            for rid, r in self.roles.items():
+                lab = r.get('label', rid)
+                cell(f'role_{rid}_sw', '', f'rounded=1;arcSize=20;{F}fillColor={r.get("color", "#64748B")};strokeColor=none;', x, ly + 3, 15, 15)
+                cell(f'role_{rid}', esc(lab), f'text;{F}align=left;fontSize=14;fontColor={T["text"]};', x + 22, ly, text_w(lab, 14.5) + 20, 22)
+                x += 23 + text_w(lab, 14.5) + 48
+            ly += 34
         if self.footer:
-            cell('footer', esc(self.footer), f'text;html=1;align=left;fontSize=12;fontFamily=Inter;fontColor={T["sub"]};',
-                 self.m, ly + 30 + 26 * max([len(c) for c in self.legend_items] + [0]), 800, 20)
+            cell('footer', esc(self.footer), f'text;{F}align=left;fontSize=12;fontColor={T["sub"]};', self.m, ly, 800, 20)
         ET.indent(mxfile)
         return ET.tostring(mxfile, encoding='unicode')
 
@@ -981,7 +1421,10 @@ class Renderer:
     def run(self):
         self.load()
         self.measure()
-        self.layout()
+        if self.layout_mode == 'grid':
+            self.grid_layout()
+        else:
+            self.layout()
         self.build_edges()
         self.place_labels()
         self.compose()
@@ -1013,9 +1456,9 @@ class Renderer:
             p.write_text(self.drawio(), encoding='utf-8')
             written.append(str(p))
         if self.args.debug:
-            (outdir / f'{base}.dot').write_text(self.dot_src)
+            (outdir / f'{base}.dot').write_text(getattr(self, 'dot_src', ''))
         report = {'outputs': written, 'canvas': [round(self.W), round(self.H)], 'scale': round(self.s, 3),
-                  'effective_label_px': round(self.s * LABEL_SIZE, 1), 'missing_icons': self.missing,
+                  'effective_label_px': round(self.smallest_px, 1), 'missing_icons': self.missing,
                   'unknown_icon_keys': self.unknown, 'warnings': self.warnings}
         (outdir / f'{base}.report.json').write_text(json.dumps(report, indent=1))
         print(json.dumps(report, indent=1))
