@@ -32,6 +32,7 @@ Ask at most 3 questions, and only for gaps that change the picture (which cloud,
 ## 3. Write the spec
 Full format: `references/spec.md`. Worked examples:
 - `examples/agentic_control_tower_runtime.yaml`: grid + cards, the default style for explainers and slides.
+- `examples/agentic_control_tower_ingestion.yaml`: grid, one script fanning out to many services, nested folders.
 - `examples/control_tower_databricks.yaml`: graph layout, medallion layers.
 - `examples/capstone_agentic_gcp.yaml`: graph layout, LinkedIn preset.
 
