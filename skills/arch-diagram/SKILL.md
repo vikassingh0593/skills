@@ -1,0 +1,93 @@
+---
+name: arch-diagram
+description: Architecture, data-flow and agent diagrams with real vendor logos (Databricks, Azure, GCP, AWS, Snowflake, AI tools) as PNG, SVG and draw.io. Use for any architecture or pipeline diagram.
+---
+
+# Architecture diagrams with real logos
+
+Claude never draws a logo. Every logo comes from the bundled icon pack (`icons/pack.json`, unpacked to a cache on first use): vendor-published architecture icons and open icon sets, used unmodified. `scripts/render.py` takes a YAML spec, uses Graphviz for placement and routing, and draws the diagram itself with the real icon files embedded.
+
+Paths below are relative to this skill's base directory (shown when the skill loads). Write specs and outputs in the working directory, never inside the skill folder.
+
+## 0. Check tools (once per session)
+`which dot rsvg-convert && python3 -c "import yaml, PIL"`
+If something is missing: `apt-get install -y graphviz librsvg2-bin` and `pip install pyyaml pillow` (add `--break-system-packages` if pip refuses). Without rsvg-convert, render with `--formats svg,drawio`.
+
+## 1. Understand the architecture
+Input can be a description, a repo, an existing diagram image or a design doc. Pull out the components, what flows between them (with direction), the boundaries (cloud account, workspace, VPC, layers) and the main path a reader should follow.
+Ask at most 3 questions, and only for gaps that change the picture (which cloud, which flow to highlight). Otherwise assume, render, and state the assumptions in one line.
+
+## 2. Map every component to an icon key, in one call
+`python3 scripts/find_icon.py "azure data factory" "unity catalog" lakebase "vector search" ...`
+- `ok`: real logo.
+- `MISSING -> x + badge`: no logo in the pack yet. The renderer uses the stand-in automatically (e.g. Postgres logo with a Databricks badge for Lakebase). Keep the real key in the spec so it switches to the real logo once one is added.
+- No match: use the closest `generic.*` icon (`find_icon.py --list generic`) and note it as missing in the report to the user.
+- Never use one vendor's logo for another vendor's product.
+- Use the cloud's own service icon over the generic brand: `azure.adls_gen2`, not `azure.azure`.
+- `find_icon.py --list gcp` lists a group; `--missing` lists all known gaps.
+
+## 3. Write the spec
+Full format: `references/spec.md`. Worked examples: `examples/control_tower_databricks.yaml` (deck, LR, medallion, nested boundaries, numbered steps) and `examples/capstone_agentic_gcp.yaml` (LinkedIn, TB, agent architecture).
+Defaults unless the user says otherwise: `preset: deck`, `theme: light`. Use `preset: linkedin` for LinkedIn posts and `readme` for GitHub.
+- Node labels: 1–3 words; detail goes in `sublabel`.
+- Group styles carry meaning: vendor style for cloud and platform boundaries, `bronze/silver/gold` for medallion layers, `zone` for logical layers, `boundary` for VPC/app/cluster.
+- Use `emphasis: true` on one or two hero components only.
+- Show a flow's order with `step` on edges plus a `steps:` legend. Use `style: dashed` for async, scheduled or optional paths.
+- Use a group-to-node edge (`from: sources`) instead of an arrow from every member.
+- Aim for at most ~25 nodes. Split bigger systems into two diagrams, e.g. ingestion and query path.
+- For a series (e.g. two slides), use the same preset, theme and node ids.
+
+## 4. Render
+`python3 scripts/render.py spec.yaml --out-dir out`
+Optional flags: `--theme dark`, `--preset linkedin`, `--formats svg,png,drawio`, `--png-scale 2`, `--name file_base`.
+The script prints a report (also saved as `out/<name>.report.json`).
+
+## 5. Review the PNG before delivering
+Open the PNG with Read and check:
+1. `unknown_icon_keys` is empty. Fix typos using the suggestions.
+2. `effective_label_px` is ≥ 10. If lower: switch direction, tighten `spacing`, drop or merge nodes, or split the diagram.
+3. Every arrow ends at an icon, and no arrow runs through a label.
+4. No label pills overlap (see `warnings`).
+5. The main path reads left→right (LR) or top→bottom (TB).
+6. No large dead areas.
+Fix through the spec (see "Layout levers" in `references/spec.md`) and re-render. Stop after 3 rounds and deliver the best version, naming any blemish left.
+
+## 6. Deliver
+Send the PNG with SendUserFile (`display: render`), then the SVG and `.drawio` (`display: attach`) in the same call or right after.
+- PNG: slides and posts.
+- SVG: scalable, for docs and READMEs.
+- `.drawio`: editable in draw.io / diagrams.net, with icons embedded.
+Add one line of context; don't describe the diagram back in prose.
+Then, if any icon was missing or unknown, give a table:
+
+| Component | Icon key | Shown as now |
+|---|---|---|
+
+Ask the user to send the real icon as SVG (best) or a transparent PNG of at least 256 px. The vendors' official architecture-icon pages are the best source. Microsoft's icon download page is blocked from this workspace, so the user has to fetch Azure icons themselves.
+
+## 7. When the user sends an icon
+`python3 scripts/add_icon.py databricks.lakebase /path/to/file.svg --label "Lakebase" --aliases "lakebase postgres"`
+This writes to `./arch-icons-local/`. render.py and find_icon.py pick it up at once (or set `ARCH_ICONS_LOCAL=/path`). Re-render and deliver the updated files.
+For a one-off logo that shouldn't join the library (a client's own logo), use `icon: file:/path/logo.svg` in the spec instead.
+
+## 8. Update the icon library
+The installed skill is read-only. Added icons live only in this session until they are saved back.
+Source of truth: GitHub `vikassingh0593/skills`, folder `skills/arch-diagram/`, with ready-to-upload builds in `dist/<name>.zip`.
+When icons were added and the user asks to update the library (or at the end of the session, offer once):
+1. If the repo can be attached to this session with push access: clone it, then run
+   `python3 scripts/package_skill.py --out arch-diagram.skill --write-pack <repo>/skills/arch-diagram/icons/pack.json`
+   then `python3 <repo>/tools/build.py arch-diagram` to refresh `dist/arch-diagram.zip`. Commit on a new branch, push, and open a PR that lists the icons added.
+2. Otherwise run `python3 scripts/package_skill.py --out arch-diagram.skill`.
+Either way, send `arch-diagram.skill` with SendUserFile and say the user can download it, or save it as a skill from the file card if their organization allows it. Bundle several icons into one update rather than one file per icon.
+
+## Pack contents
+About 250 icons, plus 24 known gaps that use stand-ins:
+- `databricks.*`: platform, Delta Lake, Unity Catalog, MLflow, Spark; product features (Lakebase, Lakeflow, SQL, Serving, Vector Search, Apps, Genie...) are stand-ins with a Databricks badge.
+- `azure.*`: official Microsoft service icons.
+- `gcp.*`: Google Cloud product icons, Gemini, ADK.
+- `aws.*`: official AWS architecture icons.
+- `snowflake.*`
+- `tool.*`: Airflow, Kedro, dbt, Kafka, Python, databases, BI, DevOps, SaaS.
+- `ai.*`: OpenAI, Claude, LangChain/LangGraph, MCP, A2A, ADK, Hugging Face...
+- `generic.*`: Lucide line icons for users, services, files, queues, agents and so on.
+Sources per icon are in `icons/pack.json`.

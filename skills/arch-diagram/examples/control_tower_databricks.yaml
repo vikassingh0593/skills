@@ -1,0 +1,50 @@
+title: Supply Chain Control Tower
+subtitle: Databricks Lakehouse on Azure, with Lakebase serving the operational app
+preset: deck
+theme: light
+direction: LR
+groups:
+  - {id: src, label: Source systems, style: zone}
+  - {id: azure, label: Azure, style: azure, icon: azure.azure}
+  - {id: dbx, label: Databricks workspace · Unity Catalog, style: databricks, icon: databricks.databricks, parent: azure}
+  - {id: bronze, label: Bronze, style: bronze, parent: dbx}
+  - {id: silver, label: Silver, style: silver, parent: dbx}
+  - {id: gold, label: Gold, style: gold, parent: dbx}
+  - {id: serve, label: Serving, style: boundary, parent: dbx}
+  - {id: users, label: Consumers, style: zone}
+nodes:
+  - {id: sap, label: SAP ERP, sublabel: orders · inventory, icon: tool.sap, group: src}
+  - {id: wms, label: WMS, sublabel: warehouse events, icon: generic.warehouse, group: src}
+  - {id: tms, label: TMS / IoT, sublabel: shipments, icon: generic.truck, group: src}
+  - {id: plan, label: Planning files, icon: tool.excel, group: src}
+  - {id: adls, label: ADLS Gen2, sublabel: landing zone, icon: azure.adls_gen2, group: azure}
+  - {id: kv, label: Key Vault, icon: azure.key_vault, group: azure}
+  - {id: raw, label: Raw Delta tables, icon: databricks.delta_lake, group: bronze}
+  - {id: clean, label: Conformed Delta tables, icon: databricks.delta_lake, group: silver}
+  - {id: fc, label: Demand forecast, sublabel: MLflow model, icon: databricks.mlflow, group: silver}
+  - {id: kpi, label: KPI & exception marts, icon: databricks.delta_lake, group: gold}
+  - {id: lakebase, label: Lakebase, sublabel: synced tables, icon: databricks.lakebase, group: serve}
+  - {id: sqlwh, label: SQL Warehouse, icon: databricks.sql_warehouse, group: serve}
+  - {id: app, label: Control Tower app, sublabel: Databricks Apps, icon: databricks.apps, group: users, emphasis: true}
+  - {id: pbi, label: Power BI, icon: azure.power_bi, group: users}
+  - {id: teams, label: Teams alerts, icon: tool.teams, group: users}
+edges:
+  - {from: src, to: adls, label: batch + CDC, step: 1}
+  - {from: adls, to: raw, label: Auto Loader, step: 2}
+  - {from: raw, to: clean, label: Lakeflow, step: 3}
+  - {from: clean, to: fc, style: dashed}
+  - {from: clean, to: kpi, step: 4}
+  - {from: fc, to: kpi}
+  - {from: kpi, to: lakebase, label: sync, step: 5}
+  - {from: kpi, to: sqlwh}
+  - {from: lakebase, to: app, label: low-latency reads, step: 6}
+  - {from: sqlwh, to: pbi}
+  - {from: app, to: teams, style: dashed, label: alerts}
+steps:
+  - SAP, WMS, TMS and planning files land in ADLS as daily batch and CDC drops
+  - Auto Loader ingests new files into bronze Delta tables
+  - Lakeflow pipelines clean and conform to silver; MLflow forecast scores demand
+  - Gold marts compute KPIs and stock-out / delay exceptions
+  - Gold tables sync into Lakebase (Postgres) for millisecond reads
+  - The Control Tower app reads Lakebase and pushes alerts to Teams
+footer: Vikas Singh · Supply Chain Control Tower
