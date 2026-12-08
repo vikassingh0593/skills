@@ -1,6 +1,6 @@
 ---
 name: arch-diagram
-description: Draw architecture, system, data-flow and agent diagrams with real vendor logos (Databricks, Azure, GCP, AWS, Snowflake, AI/agent tools), exported as PNG, SVG and editable draw.io. Use for any architecture or pipeline diagram request.
+description: Architecture, data-flow and agent diagrams with real vendor logos (Databricks, Azure, GCP, AWS, Snowflake, AI tools) as PNG, SVG and draw.io. Use for any architecture or pipeline diagram.
 ---
 
 # Architecture diagrams with real logos
@@ -72,11 +72,11 @@ For a one-off logo that shouldn't join the library (a client's own logo), use `i
 
 ## 8. Update the icon library
 The installed skill is read-only. Added icons live only in this session until they are saved back.
-Source of truth: GitHub `vikassingh0593/skills`, folder `skills/arch-diagram/`, with ready-to-upload builds in `dist/`.
+Source of truth: GitHub `vikassingh0593/skills`, folder `skills/arch-diagram/`, with ready-to-upload builds in `dist/<name>.zip`.
 When icons were added and the user asks to update the library (or at the end of the session, offer once):
 1. If the repo can be attached to this session with push access: clone it, then run
-   `python3 scripts/package_skill.py --out <repo>/dist/arch-diagram.skill --write-pack <repo>/skills/arch-diagram/icons/pack.json`
-   Commit on a new branch, push, and open a PR that lists the icons added.
+   `python3 scripts/package_skill.py --out arch-diagram.skill --write-pack <repo>/skills/arch-diagram/icons/pack.json`
+   then `python3 <repo>/tools/build.py arch-diagram` to refresh `dist/arch-diagram.zip`. Commit on a new branch, push, and open a PR that lists the icons added.
 2. Otherwise run `python3 scripts/package_skill.py --out arch-diagram.skill`.
 Either way, send `arch-diagram.skill` with SendUserFile and say the user can download it, or save it as a skill from the file card if their organization allows it. Bundle several icons into one update rather than one file per icon.
 

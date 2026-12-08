@@ -4,8 +4,9 @@
   python3 tools/build.py              # every folder in skills/
   python3 tools/build.py arch-diagram # just one
 
-Checks: SKILL.md exists with name (matching the folder) and description in its frontmatter,
-description <= 1024 chars with no angle brackets, at most 200 files (claude.ai limit).
+Checks (claude.ai limits): SKILL.md frontmatter has name (= folder name, <= 64 chars) and
+description (<= 200 chars, no angle brackets); at most 200 files. Output: dist/<name>.zip with the
+skill folder at the top level, which is what Claude's "Upload a skill" expects.
 Zips are deterministic (fixed timestamps), so a rebuild without changes gives an identical file.
 """
 import re, sys, zipfile
@@ -31,13 +32,15 @@ def check(d):
     if not m:
         return ['SKILL.md has no frontmatter']
     fm = dict(re.findall(r'^(\w+):\s*(.*)$', m.group(1), re.M))
+    if len(fm.get('name', '')) > 64:
+        errs.append('name longer than 64 chars')
     if fm.get('name') != d.name:
         errs.append(f"frontmatter name '{fm.get('name')}' must match folder '{d.name}'")
     desc = fm.get('description', '')
     if not desc:
         errs.append('description missing')
-    if len(desc) > 1024 or '<' in desc or '>' in desc:
-        errs.append('description must be <= 1024 chars with no angle brackets')
+    if len(desc) > 200 or '<' in desc or '>' in desc:
+        errs.append(f'description is {len(desc)} chars; claude.ai allows 200, no angle brackets')
     n = len(files_of(d))
     if n > MAX_FILES:
         errs.append(f'{n} files; a saved skill can hold {MAX_FILES}. Bundle assets into fewer files.')
@@ -46,7 +49,7 @@ def check(d):
 
 def build(d):
     DIST.mkdir(exist_ok=True)
-    out = DIST / f'{d.name}.skill'
+    out = DIST / f'{d.name}.zip'
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for p in files_of(d):
             zi = zipfile.ZipInfo(str(Path(d.name) / p.relative_to(d)), date_time=(1980, 1, 1, 0, 0, 0))
