@@ -7,6 +7,7 @@ Ready-to-use skills for Claude (claude.ai, the Claude desktop and mobile apps, C
 | # | Skill | What it does | Download |
 |---|---|---|---|
 | 1 | [arch-diagram](#1-arch-diagram) | Architecture, data-flow and agent diagrams with **real vendor logos** (Databricks, Azure, GCP, AWS, Snowflake, AI/agent tools) → PNG, SVG and editable draw.io | [arch-diagram.zip](dist/arch-diagram.zip) |
+| 2 | [grill-me](#2-grill-me) | Stress-tests a plan, design or decision: Claude interviews you in rounds of numbered questions, each with its recommended answer, until nothing is left assumed | [grill-me.zip](dist/grill-me.zip) |
 
 New skills are added at the bottom of this table, numbered in order, each with its own section below.
 
@@ -27,7 +28,7 @@ Team and Enterprise owners can make a skill available to everyone in the organiz
 ### In Claude Code
 ```bash
 git clone https://github.com/vikassingh0593/skills
-cp -r skills/skills/arch-diagram ~/.claude/skills/                 # for you, in every project
+cp -r skills/skills/arch-diagram ~/.claude/skills/                 # for you, in every project (any skill folder works the same way)
 # or
 cp -r skills/skills/arch-diagram /path/to/project/.claude/skills/  # for one project, shared via git
 ```
@@ -123,6 +124,19 @@ The spec format is documented in [references/spec.md](skills/arch-diagram/refere
 
 ### Icon sources
 Microsoft Azure architecture icons (via draw.io), AWS architecture icons and brand logos (via Iconify `logos`), Google Cloud product icons (via the `diagrams` package), Simple Icons (CC0), LobeHub icons, and Lucide (ISC) for generic icons. Delta Lake, Unity Catalog, MLflow, A2A and ADK logos come from their own GitHub repositories. Each icon's source is recorded in `icons/pack.json`. Vendor logos are trademarks of their owners and are used unmodified to depict their products.
+
+---
+
+## 2. grill-me
+
+Before you build something, Claude grills you on it. It maps your plan as a tree of decisions and asks every question it can answer *now* in one numbered round, each with its recommended answer, so "yes" accepts the recommendation. Your answers unlock the next round. Facts it can look up itself (your repo, files, connected tools, the web) it looks up rather than asking you. It stops when every branch is settled and waits for you to confirm before acting.
+
+### Ask Claude like this
+- *"/grill-me my plan to move the supply chain pipelines from ADF to Lakeflow Jobs."*
+- *"Grill me on this design doc before I send it to the client."*
+- *"Grill me: should the agent harness use one router agent or one agent per tool family?"*
+
+Adapted from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT): his `grill-me` and `grilling` skills merged into one self-contained file. The licence ships in the skill folder.
 
 ---
 
