@@ -7,6 +7,8 @@ Ready-to-use skills for Claude (claude.ai, the Claude desktop and mobile apps, C
 | # | Skill | What it does | Download |
 |---|---|---|---|
 | 1 | [arch-diagram](#1-arch-diagram) | Architecture, data-flow and agent diagrams with **real vendor logos** (Databricks, Azure, GCP, AWS, Snowflake, AI/agent tools) → PNG, SVG and editable draw.io | [arch-diagram.zip](dist/arch-diagram.zip) |
+| 2 | [grill-me](#2-grill-me) | Type `/grill-me` to be interviewed about a plan, design or idea until it's sharp. Thin entry point that hands off to `grilling` | [grill-me.zip](dist/grill-me.zip) |
+| 3 | [grilling](#3-grilling) | The interview itself: maps decisions as a design tree and asks **one clickable question at a time**, recommended answer first | [grilling.zip](dist/grilling.zip) |
 
 New skills are added at the bottom of this table, numbered in order, each with its own section below.
 
@@ -123,6 +125,31 @@ The spec format is documented in [references/spec.md](skills/arch-diagram/refere
 
 ### Icon sources
 Microsoft Azure architecture icons (via draw.io), AWS architecture icons and brand logos (via Iconify `logos`), Google Cloud product icons (via the `diagrams` package), Simple Icons (CC0), LobeHub icons, and Lucide (ISC) for generic icons. Delta Lake, Unity Catalog, MLflow, A2A and ADK logos come from their own GitHub repositories. Each icon's source is recorded in `icons/pack.json`. Vendor logos are trademarks of their owners and are used unmodified to depict their products.
+
+---
+
+## 2. grill-me
+
+Same format as [mattpocock/skills · grill-me](https://github.com/mattpocock/skills/tree/main/skills/productivity/grill-me): a two-line entry point with `disable-model-invocation: true`, so it runs only when you type `/grill-me`. It hands straight off to [grilling](#3-grilling).
+
+**Install both** `grill-me` and `grilling`, and install `grilling` first. In Claude apps the hand-off may need the listed name `anthropic-skills:grilling`; Claude normally works that out from the skill list.
+
+---
+
+## 3. grilling
+
+Interviews you until you and Claude share an understanding of a plan, design or decision. Adapted from [mattpocock/skills · grilling](https://github.com/mattpocock/skills/tree/main/skills/productivity/grilling).
+
+| | Matt Pocock's version | This version |
+|---|---|---|
+| Question flow | Whole frontier in one round, numbered ❓/➡️ blocks | **One question at a time**, picked to unblock the most decisions |
+| How you answer | Type replies to each numbered question | Click an option in Claude's question card, or type your own answer in the free-text box |
+| Recommended answer | ➡️ line under each question | First option, labelled "(Recommended)" |
+| Progress | Implicit | Compact table of settled decisions every few answers |
+
+The rest is unchanged: decisions form a design tree, Claude looks up facts itself instead of asking you, and nothing is acted on until you confirm the shared understanding. If the question-card tool isn't available, it falls back to one plain-text question with lettered options.
+
+**Ask Claude like this:** *"/grill-me I'm planning an agentic harness on Databricks"* or *"grill me on this migration plan"*.
 
 ---
 
